@@ -112,12 +112,15 @@ function eventbridge_get_container_credentials()
     $failed_key = 'eventbridge_container_credentials_failed';
 
     $cached = get_transient($cache_key);
-    $normalized = eventbridge_normalize_credentials($cached, 'container');
-    if ($normalized !== null) {
-        return $normalized;
+    if (is_array($cached) && isset($cached['relative_uri']) && hash_equals($relative, (string) $cached['relative_uri'])) {
+        $normalized = eventbridge_normalize_credentials($cached, 'container');
+        if ($normalized !== null) {
+            return $normalized;
+        }
     }
 
-    if (get_transient($failed_key) !== false) {
+    $failed = get_transient($failed_key);
+    if (is_string($failed) && hash_equals($relative, $failed)) {
         return null;
     }
 
@@ -127,13 +130,13 @@ function eventbridge_get_container_credentials()
     ));
 
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
-        set_transient($failed_key, true, 300);
+        set_transient($failed_key, $relative, 300);
         return null;
     }
 
     $creds = json_decode(wp_remote_retrieve_body($response), true);
     if (!is_array($creds)) {
-        set_transient($failed_key, true, 300);
+        set_transient($failed_key, $relative, 300);
         return null;
     }
 
@@ -145,23 +148,42 @@ function eventbridge_get_container_credentials()
     ), 'container');
 
     if ($normalized === null) {
-        set_transient($failed_key, true, 300);
+        set_transient($failed_key, $relative, 300);
         return null;
     }
 
-    $cache_duration = 3600;
-    if (!empty($creds['Expiration'])) {
-        $expiration = strtotime((string) $creds['Expiration']);
-        if ($expiration !== false) {
-            $time_until_expiry = $expiration - time() - 300;
-            if ($time_until_expiry > 0) {
-                $cache_duration = min($cache_duration, $time_until_expiry);
-            }
-        }
+    if (empty($creds['Expiration'])) {
+        return $normalized;
     }
-    set_transient($cache_key, $normalized, $cache_duration);
+
+    $expiration = strtotime((string) $creds['Expiration']);
+    $remaining = ($expiration === false) ? -1 : $expiration - time();
+    if ($remaining <= 0) {
+        return null;
+    }
+    if ($remaining > 300) {
+        $stored = $normalized;
+        $stored['relative_uri'] = $relative;
+        set_transient($cache_key, $stored, (int) min(3600, $remaining - 300));
+    }
 
     return $normalized;
+}
+
+/**
+ * spawn_cron() does not look at DISABLE_WP_CRON. ALTERNATE_WP_CRON leaves the current GET request.
+ *
+ * @return bool
+ */
+function eventbridge_should_spawn_cron()
+{
+    if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
+        return false;
+    }
+    if (defined('ALTERNATE_WP_CRON') && ALTERNATE_WP_CRON) {
+        return false;
+    }
+    return true;
 }
 
 /**

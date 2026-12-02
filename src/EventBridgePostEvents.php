@@ -1609,7 +1609,7 @@ class EventBridgePostEvents
             $event['detail'],
             $event['event_bus_name'],
         ));
-        if (function_exists('spawn_cron')) {
+        if (function_exists('spawn_cron') && eventbridge_should_spawn_cron()) {
             spawn_cron();
         }
         return null;

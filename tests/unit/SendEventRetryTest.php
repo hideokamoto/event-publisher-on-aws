@@ -353,4 +353,45 @@ class SendEventRetryTest extends TestCase
         $this->assertSame([1], $this->sleeps);
         $this->assertTrue($result['success']);
     }
+
+    public function test_object_detail_data_is_still_sent(): void
+    {
+        $urls = [];
+        Functions\when('wp_remote_request')->alias(function ($url) use (&$urls) {
+            $urls[] = $url;
+            $this->requestCount++;
+            return self::success();
+        });
+
+        $client = new \EventBridgePutEvents('test-access-key', 'test-secret-key', 'us-east-1');
+        $result = $client->sendEvent('wordpress', 'post.published', [
+            'data' => (object) ['id' => '42'],
+        ]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(['https://events.us-east-1.amazonaws.com/'], $urls);
+    }
+
+    public function test_china_region_uses_the_china_dns_suffix(): void
+    {
+        $urls = [];
+        Functions\when('wp_remote_request')->alias(function ($url) use (&$urls) {
+            $urls[] = $url;
+            return self::success();
+        });
+
+        $china = new \EventBridgePutEvents('test-access-key', 'test-secret-key', 'cn-north-1');
+        $china_result = $china->sendEvent('wordpress', 'connection.test', ['id' => '1']);
+        $this->assertTrue($china_result['success']);
+        $this->assertSame(['https://events.cn-north-1.amazonaws.com.cn/'], $urls);
+
+        $gov_urls = [];
+        Functions\when('wp_remote_request')->alias(function ($url) use (&$gov_urls) {
+            $gov_urls[] = $url;
+            return self::success();
+        });
+        $gov = new \EventBridgePutEvents('test-access-key', 'test-secret-key', 'us-gov-west-1');
+        $gov->sendEvent('wordpress', 'connection.test', ['id' => '1']);
+        $this->assertSame(['https://events.us-gov-west-1.amazonaws.com/'], $gov_urls);
+    }
 }

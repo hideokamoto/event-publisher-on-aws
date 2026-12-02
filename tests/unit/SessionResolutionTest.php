@@ -171,4 +171,120 @@ class SessionResolutionTest extends TestCase
         $this->assertSame('ASIACONTAINER', $credentials['access_key_id']);
         $this->assertSame('container-token', $credentials['session_token']);
     }
+
+    public function test_container_cache_is_not_reused_for_a_different_uri(): void
+    {
+        if (defined('AWS_EVENTBRIDGE_ACCESS_KEY_ID')) {
+            $this->markTestSkipped('Constant credentials are defined and win over the container URI');
+        }
+        $this->clear_static_credential_env();
+        putenv('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/new');
+        $this->transients['eventbridge_container_credentials'] = array(
+            'access_key_id' => 'AKIAOLD',
+            'secret_access_key' => 'old-secret',
+            'session_token' => 'old-token',
+            'source' => 'container',
+            'relative_uri' => '/v2/credentials/old',
+        );
+        $this->transients['eventbridge_container_credentials_failed'] = '/v2/credentials/old';
+
+        Functions\when('wp_remote_get')->alias(function ($url) {
+            $this->remote_gets++;
+            $this->assertSame('http://169.254.170.2/v2/credentials/new', $url);
+            return array(
+                'response' => array('code' => 200),
+                'body' => json_encode(array(
+                    'AccessKeyId' => 'ASIANEW',
+                    'SecretAccessKey' => 'new-secret',
+                    'Token' => 'new-token',
+                    'Expiration' => gmdate('Y-m-d\TH:i:s\Z', time() + 3600),
+                )),
+            );
+        });
+
+        $credentials = eventbridge_resolve_credentials();
+
+        $this->assertSame('ASIANEW', $credentials['access_key_id']);
+        $this->assertSame('/v2/credentials/new', $this->transients['eventbridge_container_credentials']['relative_uri']);
+    }
+
+    public function test_container_credentials_near_expiry_are_not_cached(): void
+    {
+        putenv('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/task');
+        Functions\when('wp_remote_get')->alias(function () {
+            return array(
+                'response' => array('code' => 200),
+                'body' => json_encode(array(
+                    'AccessKeyId' => 'ASIASOON',
+                    'SecretAccessKey' => 'soon-secret',
+                    'Token' => 'soon-token',
+                    'Expiration' => gmdate('Y-m-d\TH:i:s\Z', time() + 120),
+                )),
+            );
+        });
+
+        $credentials = eventbridge_get_container_credentials();
+
+        $this->assertSame('ASIASOON', $credentials['access_key_id']);
+        $this->assertArrayNotHasKey('eventbridge_container_credentials', $this->transients);
+    }
+
+    public function test_expired_container_credentials_are_rejected(): void
+    {
+        putenv('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/task');
+        Functions\when('wp_remote_get')->alias(function () {
+            return array(
+                'response' => array('code' => 200),
+                'body' => json_encode(array(
+                    'AccessKeyId' => 'ASIASTALE',
+                    'SecretAccessKey' => 'stale-secret',
+                    'Token' => 'stale-token',
+                    'Expiration' => gmdate('Y-m-d\TH:i:s\Z', time() - 30),
+                )),
+            );
+        });
+
+        $this->assertNull(eventbridge_get_container_credentials());
+        $this->assertArrayNotHasKey('eventbridge_container_credentials', $this->transients);
+    }
+
+    public function test_spawn_cron_runs_when_wp_cron_is_left_on(): void
+    {
+        if ((defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) || (defined('ALTERNATE_WP_CRON') && ALTERNATE_WP_CRON)) {
+            $this->markTestSkipped('This process already changed the cron constants');
+        }
+        $this->assertTrue(eventbridge_should_spawn_cron());
+    }
+
+    /**
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_disable_wp_cron_does_not_spawn(): void
+    {
+        define('DISABLE_WP_CRON', true);
+        $this->assertFalse(eventbridge_should_spawn_cron());
+    }
+
+    /**
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_alternate_wp_cron_does_not_spawn(): void
+    {
+        define('ALTERNATE_WP_CRON', true);
+        $this->assertFalse(eventbridge_should_spawn_cron());
+    }
+
+    private function clear_static_credential_env(): void
+    {
+        putenv('AWS_ACCESS_KEY_ID');
+        putenv('AWS_SECRET_ACCESS_KEY');
+        unset(
+            $_ENV['AWS_ACCESS_KEY_ID'],
+            $_SERVER['AWS_ACCESS_KEY_ID'],
+            $_ENV['AWS_SECRET_ACCESS_KEY'],
+            $_SERVER['AWS_SECRET_ACCESS_KEY']
+        );
+    }
 }
