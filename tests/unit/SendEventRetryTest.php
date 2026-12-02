@@ -394,4 +394,65 @@ class SendEventRetryTest extends TestCase
         $gov->sendEvent('wordpress', 'connection.test', ['id' => '1']);
         $this->assertSame(['https://events.us-gov-west-1.amazonaws.com/'], $gov_urls);
     }
+
+    public function test_scheduled_event_keeps_the_region_it_was_queued_with(): void
+    {
+        Functions\when('update_option')->justReturn(true);
+        Functions\when('do_action')->justReturn(null);
+        Functions\when('current_time')->justReturn('2026-01-01 00:00:00');
+        $urls = [];
+        Functions\when('wp_remote_request')->alias(function ($url) use (&$urls) {
+            $urls[] = $url;
+            return self::success();
+        });
+
+        $plugin = $this->plugin_with_region('us-east-1', false);
+        $result = $plugin->async_send_event(
+            'wordpress',
+            'post.published',
+            ['id' => '7'],
+            'queued-bus',
+            'ap-northeast-1',
+            '7'
+        );
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(['https://events.ap-northeast-1.amazonaws.com/'], $urls);
+
+        $urls = [];
+        $current = $plugin->async_send_event('wordpress', 'post.published', ['id' => '8'], 'current-bus');
+        $this->assertFalse($current['success']);
+        $this->assertSame([], $urls);
+    }
+
+    /**
+     * @param string $region
+     * @param bool   $send_enabled
+     * @return \EventBridgePostEvents
+     */
+    private function plugin_with_region($region, $send_enabled)
+    {
+        $reflection = new \ReflectionClass(\EventBridgePostEvents::class);
+        $plugin = $reflection->newInstanceWithoutConstructor();
+        $values = [
+            'access_key' => 'AKIATEST',
+            'secret_key' => 'secret',
+            'session_token' => null,
+            'region' => $region,
+            'send_enabled' => $send_enabled,
+            'settings' => ['enable_debug_logging' => false, 'event_bus_name' => 'default'],
+            'successful_events' => 0,
+            'failed_events' => 0,
+            'transient_failures' => 0,
+            'permanent_failures' => 0,
+            'client' => null,
+            'client_bus' => null,
+        ];
+        foreach ($values as $name => $value) {
+            $property = $reflection->getProperty($name);
+            $property->setAccessible(true);
+            $property->setValue($plugin, $value);
+        }
+        return $plugin;
+    }
 }

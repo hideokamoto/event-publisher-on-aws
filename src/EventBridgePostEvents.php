@@ -117,27 +117,47 @@ class EventBridgePostEvents
     }
 
     /**
-     * @param string $event_bus_name
+     * @param string      $event_bus_name
+     * @param string|null $region A region saved with a cron job. Null uses the current setting.
      * @return EventBridgePutEvents|null
      */
-    private function get_client($event_bus_name)
+    private function get_client($event_bus_name, $region = null)
     {
-        if (!$this->send_enabled || !eventbridge_is_valid_region($this->region)) {
+        $explicit = is_string($region) && $region !== '';
+        $region_to_use = $explicit ? $region : $this->region;
+        if (!eventbridge_is_valid_region($region_to_use)) {
+            return null;
+        }
+        if (!$explicit && !$this->send_enabled) {
             return null;
         }
 
-        if ($this->client === null || $this->client_bus !== $event_bus_name) {
-            $this->client = new EventBridgePutEvents(
-                $this->access_key,
-                $this->secret_key,
-                $this->region,
-                $this->session_token,
-                $event_bus_name,
-                $this
-            );
-            $this->client_bus = $event_bus_name;
+        if ($region_to_use === $this->region && $this->send_enabled) {
+            if ($this->client === null || $this->client_bus !== $event_bus_name) {
+                $this->client = $this->make_client($event_bus_name, $region_to_use);
+                $this->client_bus = $event_bus_name;
+            }
+            return $this->client;
         }
-        return $this->client;
+
+        return $this->make_client($event_bus_name, $region_to_use);
+    }
+
+    /**
+     * @param string $event_bus_name
+     * @param string $region
+     * @return EventBridgePutEvents
+     */
+    private function make_client($event_bus_name, $region)
+    {
+        return new EventBridgePutEvents(
+            $this->access_key,
+            $this->secret_key,
+            $region,
+            $this->session_token,
+            $event_bus_name,
+            $this
+        );
     }
 
     /**
@@ -1679,7 +1699,7 @@ class EventBridgePostEvents
      * @param array $detail イベント詳細データ
      * @return array 送信結果（success, error, response）
      */
-    private function do_send_event($source, $detailType, $detail, $event_bus_name = null)
+    private function do_send_event($source, $detailType, $detail, $event_bus_name = null, $region = null)
     {
         if ($event_bus_name === null || $event_bus_name === '') {
             $event_bus_name = $this->get_setting('event_bus_name');
@@ -1690,7 +1710,7 @@ class EventBridgePostEvents
             'detail_type' => $detailType,
         ));
 
-        $client = $this->get_client($event_bus_name);
+        $client = $this->get_client($event_bus_name, $region);
         if ($client === null) {
             $result = array(
                 'success' => false,
@@ -1736,21 +1756,23 @@ class EventBridgePostEvents
      */
     public function async_send_event($source, $detailType, $detail, $event_bus_name = null, $scheduled_region = null, $scheduled_post_id = null)
     {
-        if (is_string($scheduled_region) && $scheduled_region !== '' && $scheduled_region !== $this->region) {
-            $result = array(
-                'success' => false,
-                'error' => 'Scheduled region does not match the current region',
-                'response' => null,
-                'is_transient' => false,
-            );
-            $this->track_event_result($result);
-            $this->log_error('Skipped scheduled event because the region changed', array(
-                'scheduled_region' => $scheduled_region,
-                'region' => $this->region,
-                'post_id' => $scheduled_post_id,
-            ));
-            do_action('eventbridge_send_failed', $source, $detailType, $detail, $result);
-            return $result;
+        if (is_string($scheduled_region) && $scheduled_region !== '') {
+            if (!eventbridge_is_valid_region($scheduled_region)) {
+                $result = array(
+                    'success' => false,
+                    'error' => 'Scheduled region is invalid',
+                    'response' => null,
+                    'is_transient' => false,
+                );
+                $this->track_event_result($result);
+                $this->log_error('Skipped scheduled event because its region is invalid', array(
+                    'scheduled_region' => $scheduled_region,
+                    'post_id' => $scheduled_post_id,
+                ));
+                do_action('eventbridge_send_failed', $source, $detailType, $detail, $result);
+                return $result;
+            }
+            return $this->do_send_event($source, $detailType, $detail, $event_bus_name, $scheduled_region);
         }
         return $this->do_send_event($source, $detailType, $detail, $event_bus_name);
     }

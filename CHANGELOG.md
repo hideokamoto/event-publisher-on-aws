@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - China regions sign and send to `amazonaws.com.cn`. GovCloud stays on `amazonaws.com`.
 - A `detail.data` value that is an object no longer warns while the log line looks up the post id, so the send continues.
 - Container credentials are reused only for the same relative URI. A key that expires within five minutes is used for that request and is not cached. An expired key is not used.
-- `spawn_cron()` is not called when `DISABLE_WP_CRON` or `ALTERNATE_WP_CRON` is set. The event stays on the WordPress cron queue.
+- `spawn_cron()` is not called when `DISABLE_WP_CRON` or `ALTERNATE_WP_CRON` is set. The event stays on the WordPress cron queue. A queued event is sent to the region it was scheduled with, including after that setting changes.
 - Identity-document failures and instance-role credential failures no longer share one five-minute cache, so a failed identity lookup does not hide working role credentials.
 - An invalid bus name, source, or region override keeps the stored value. An empty constant no longer locks the settings field.
 - Dismissing the failure notice no longer zeros `failed_events` by itself, and a later failure can show the notice again before the 24 hour dismissal expires.
