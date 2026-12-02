@@ -61,6 +61,7 @@ PROD_PHP=(
   uninstall.php
   src/bootstrap.php
   src/imds.php
+  src/session.php
   src/EventBridgePutEvents.php
   src/EventBridgePostEvents.php
   src/lifecycle.php
