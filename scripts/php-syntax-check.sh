@@ -6,6 +6,7 @@ FILES=(
   "$ROOT/uninstall.php"
   "$ROOT/src/bootstrap.php"
   "$ROOT/src/imds.php"
+  "$ROOT/src/session.php"
   "$ROOT/src/EventBridgePutEvents.php"
   "$ROOT/src/EventBridgePostEvents.php"
   "$ROOT/src/lifecycle.php"

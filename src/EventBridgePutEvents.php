@@ -121,7 +121,7 @@ class EventBridgePutEvents
         $max_payload_size = 256 * 1024; // 256KB in bytes
 
         if ($payload_size > $max_payload_size) {
-            $postId = isset($detail['id']) ? $detail['id'] : 'N/A';
+            $postId = $this->post_id_from_detail($detail);
             $detail_size = strlen(wp_json_encode($detail));
             $errorMsg = sprintf(
                 'EventBridge envelope exceeds 256KB limit: PostID=%s, EnvelopeSize=%d bytes, DetailSize=%d bytes, DetailType=%s',
@@ -195,8 +195,7 @@ class EventBridgePutEvents
         // Check if verbose logging is enabled (DRY principle)
         $verboseLogging = defined('WP_DEBUG') && WP_DEBUG && defined('WP_DEBUG_LOG') && WP_DEBUG_LOG;
 
-        // Extract post ID from detail if available (handle both legacy and envelope formats)
-        $postId = $detail['id'] ?? ($detail['data']['id'] ?? 'N/A');
+        $postId = $this->post_id_from_detail($detail);
 
         // Retry loop with exponential backoff
         for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
@@ -464,7 +463,7 @@ class EventBridgePutEvents
     {
         $json = wp_json_encode($data);
         if ($json === false) {
-            $postId = isset($detail['id']) ? $detail['id'] : 'N/A';
+            $postId = $this->post_id_from_detail($detail);
             $errorMsg = sprintf(
                 'Failed to JSON encode %s for DetailType=%s, PostID=%s',
                 $context,
@@ -511,6 +510,21 @@ class EventBridgePutEvents
         }
 
         return !$foundFailedEntry;
+    }
+
+    /**
+     * @param array $detail
+     * @return string
+     */
+    private function post_id_from_detail($detail)
+    {
+        if (isset($detail['data']['id']) && $detail['data']['id'] !== '') {
+            return (string) $detail['data']['id'];
+        }
+        if (isset($detail['id']) && $detail['id'] !== '') {
+            return (string) $detail['id'];
+        }
+        return 'N/A';
     }
 
     private function getSignatureKey($dateStamp)

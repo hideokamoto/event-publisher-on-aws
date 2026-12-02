@@ -42,7 +42,7 @@ class CredentialResolutionTest extends TestCase
     {
         putenv('AWS_ACCESS_KEY_ID=test-from-getenv');
 
-        $value = $this->invokePrivate($this->plugin, 'get_env_var', ['AWS_ACCESS_KEY_ID']);
+        $value = eventbridge_get_env_var('AWS_ACCESS_KEY_ID');
 
         $this->assertSame('test-from-getenv', $value);
     }
@@ -52,7 +52,7 @@ class CredentialResolutionTest extends TestCase
         putenv('AWS_ACCESS_KEY_ID');
         $_SERVER['AWS_ACCESS_KEY_ID'] = 'test-from-server';
 
-        $value = $this->invokePrivate($this->plugin, 'get_env_var', ['AWS_ACCESS_KEY_ID']);
+        $value = eventbridge_get_env_var('AWS_ACCESS_KEY_ID');
 
         $this->assertSame('test-from-server', $value);
     }

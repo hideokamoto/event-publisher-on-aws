@@ -163,7 +163,8 @@ class ActivationDeactivationTest extends WP_UnitTestCase
         $settings = get_option('eventbridge_settings');
         $this->assertIsArray($settings);
         $this->assertSame('async', $settings['send_mode']);
-        $this->assertSame('envelope', $settings['event_format']);
+        $this->assertArrayNotHasKey('event_format', $settings);
+        $this->assertSame('default', $settings['event_bus_name']);
 
         $metrics = get_option('eventbridge_metrics');
         $this->assertIsArray($metrics);

@@ -361,7 +361,7 @@ class SettingsSanitizationTest extends TestCase
 
         $result = $this->instance->sanitize_settings($input);
 
-        $this->assertEquals('envelope', $result['event_format']);
+        $this->assertArrayNotHasKey('event_format', $result);
         $this->assertEquals('async', $result['send_mode']);
         $this->assertEquals('my-bus', $result['event_bus_name']);
         $this->assertEquals('wordpress.post', $result['event_source_name']);
@@ -382,8 +382,7 @@ class SettingsSanitizationTest extends TestCase
 
         $result = $this->instance->sanitize_settings($input);
 
-        // Should default to 'envelope'
-        $this->assertEquals('envelope', $result['event_format']);
+        $this->assertArrayNotHasKey('event_format', $result);
     }
 
     /**
@@ -398,8 +397,7 @@ class SettingsSanitizationTest extends TestCase
 
         $result = $this->instance->sanitize_settings($input);
 
-        // Legacy format should be treated as invalid and default to 'envelope'
-        $this->assertEquals('envelope', $result['event_format']);
+        $this->assertArrayNotHasKey('event_format', $result);
     }
 
     /**
@@ -606,11 +604,36 @@ class SettingsSanitizationTest extends TestCase
         $result = $this->instance->sanitize_settings($input);
 
         // Should have all required keys
-        $this->assertArrayHasKey('event_format', $result);
+        $this->assertArrayNotHasKey('event_format', $result);
         $this->assertArrayHasKey('send_mode', $result);
         $this->assertArrayHasKey('event_bus_name', $result);
         $this->assertArrayHasKey('event_source_name', $result);
         $this->assertArrayHasKey('aws_region_override', $result);
         $this->assertArrayHasKey('enabled_post_types', $result);
+    }
+
+    public function test_govcloud_and_china_bus_arns_are_saved(): void
+    {
+        $gov = 'arn:aws-us-gov:events:us-gov-west-1:123456789012:event-bus/my-bus';
+        $china = 'arn:aws-cn:events:cn-north-1:123456789012:event-bus/my-bus';
+
+        $gov_result = $this->instance->sanitize_settings(array('event_bus_name' => $gov));
+        $this->assertSame($gov, $gov_result['event_bus_name']);
+
+        $china_result = $this->instance->sanitize_settings(array('event_bus_name' => $china));
+        $this->assertSame($china, $china_result['event_bus_name']);
+    }
+
+    public function test_invalid_bus_name_keeps_the_stored_value(): void
+    {
+        $settings = new \ReflectionProperty(\EventBridgePostEvents::class, 'settings');
+        $settings->setAccessible(true);
+        $current = $settings->getValue($this->instance);
+        $current['event_bus_name'] = 'kept-bus';
+        $settings->setValue($this->instance, $current);
+
+        $result = $this->instance->sanitize_settings(array('event_bus_name' => 'not a bus'));
+
+        $this->assertSame('kept-bus', $result['event_bus_name']);
     }
 }

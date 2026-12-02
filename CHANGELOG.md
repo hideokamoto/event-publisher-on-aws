@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A saved region override or a valid `EVENT_BRIDGE_REGION` is used before IMDS, so a configured region does not wait on the metadata service. When no region can be resolved, events are not sent to `us-east-1`.
+- Identity-document failures and instance-role credential failures no longer share one five-minute cache, so a failed identity lookup does not hide working role credentials.
+- An invalid bus name, source, or region override keeps the stored value. An empty constant no longer locks the settings field.
+- Dismissing the failure notice no longer zeros `failed_events` by itself, and a later failure can show the notice again before the 24 hour dismissal expires.
+- Size-limit and JSON encode logs read `data.id` from the envelope.
+- Activation accepts the same credential sources as a normal request, including environment variables. The activation warning is shown in the admin notice.
+
+### Added
+
+- `eventbridge_credentials` filter. Return an array with `access_key_id` and `secret_access_key`, and optional `session_token`, to supply keys. Return null to use the built-in chain. Add it from a must-use plugin.
+- `AWS_EVENTBRIDGE_SESSION_TOKEN` for constant credentials, and `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` for the ECS credential endpoint on `169.254.170.2`.
+- `eventbridge_event` filter. It receives `detail_type`, `detail`, `source`, `event_bus_name`, `post_id`, `new_status`, and `old_status`. Return null to skip that event.
+- `eventbridge_send_succeeded`. `eventbridge_send_failed` now receives the result array as its fourth argument.
+- The connection test reports the bus, region, source, and EventId. Asynchronous sends call `spawn_cron()`.
+- Bus ARN validation accepts the `aws-us-gov` and `aws-cn` partitions.
+- Uninstall deletes IMDS and container credential transients, the debug log directory, and, on multisite, each site's plugin data.
+
+### Changed
+
+- The settings screen labels are English source strings.
+- `event_format` is no longer stored. Payloads stay in the envelope shape.
+
+### Fixed
+
 - EC2 instance-role credentials and the region are now resolved from IMDS in every context (REST API, WP-CLI, XML-RPC, frontend), not only in admin and wp-cron requests. Before, events triggered outside admin/wp-cron on hosts relying on the instance role were silently not sent, and the region fell back to `us-east-1` once the 24h region cache had expired. ([#36](https://github.com/hideokamoto/event-publisher-on-aws/issues/36))
 - A PutEvents partial failure whose error code the EventBridge API model lists as non-retryable (`AccessDeniedException`, `InvalidAccountIdException`, `InvalidArgument`, `MalformedDetail`, `RedactionFailure`, `NotAuthorizedForSourceException`, `NotAuthorizedForDetailTypeException`) is no longer sent 3 more times with 1, 2 and 4 second waits. The request is sent once, and the failure is counted as permanent instead of transient. Other error codes are retried as before.
 - The `[EventBridge] FAILED after N attempts` log line now reports the number of requests actually sent. It used to say 4 even when the request was sent once (for example on HTTP 4xx).
@@ -26,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- On hosts that are not on EC2, the first request of each IMDS failure cache period (5 minutes) in any context now waits up to the IMDS timeout (2 seconds) when credentials or the region must be resolved from IMDS. This includes hosts with static credentials but without the `EVENT_BRIDGE_REGION` constant (the `aws_region_override` setting does not skip region detection), because region detection also queries IMDS. Define `EVENT_BRIDGE_REGION` or return `false` from the `eventbridge_should_try_imds` filter to avoid the wait. Previously this happened only in admin and wp-cron requests.
+- On hosts that are not on EC2, the first request of each IMDS failure cache period (5 minutes) waits up to the IMDS timeout (2 seconds) when credentials or the region must still be resolved from IMDS. A valid `EVENT_BRIDGE_REGION` constant or a saved region override skips that lookup. Define `EVENT_BRIDGE_REGION`, save a region override, or return `false` from `eventbridge_should_try_imds` to avoid the wait.
 
 ## [2.0.0] - 2026-01-23
 

@@ -80,9 +80,9 @@ class SecurityHardeningTest extends TestCase
 
     public function test_is_valid_imds_iam_role_name_rejects_path_segments()
     {
-        $this->assertFalse($this->call_private('is_valid_imds_iam_role_name', '../evil'));
-        $this->assertFalse($this->call_private('is_valid_imds_iam_role_name', "role\ninjected"));
-        $this->assertTrue($this->call_private('is_valid_imds_iam_role_name', 'my-instance-role'));
+        $this->assertFalse(eventbridge_is_valid_iam_role_name('../evil'));
+        $this->assertFalse(eventbridge_is_valid_iam_role_name("role\ninjected"));
+        $this->assertTrue(eventbridge_is_valid_iam_role_name('my-instance-role'));
     }
 
     public function test_invalid_imds_role_name_skips_credential_fetch()
@@ -109,7 +109,7 @@ class SecurityHardeningTest extends TestCase
             return $response['body'];
         });
 
-        $this->assertNull($this->call_private('get_instance_credentials'));
+        $this->assertNull(eventbridge_get_instance_role_credentials());
     }
 
     public function test_imds_role_list_with_surrounding_newlines_rejects_credential_fetch()
@@ -136,7 +136,7 @@ class SecurityHardeningTest extends TestCase
             return $response['body'];
         });
 
-        $this->assertNull($this->call_private('get_instance_credentials'));
+        $this->assertNull(eventbridge_get_instance_role_credentials());
     }
 
     public function test_imds_role_list_with_trailing_newline_still_fetches_credentials()
@@ -176,7 +176,7 @@ class SecurityHardeningTest extends TestCase
             return $response['body'];
         });
 
-        $credentials = $this->call_private('get_instance_credentials');
+        $credentials = eventbridge_get_instance_role_credentials();
         $this->assertIsArray($credentials);
         $this->assertSame('ASIAINSTANCEROLE', $credentials['AccessKeyId']);
     }
