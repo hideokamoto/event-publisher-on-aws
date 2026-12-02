@@ -121,7 +121,7 @@ class EventBridgePutEvents
         $max_payload_size = 256 * 1024; // 256KB in bytes
 
         if ($payload_size > $max_payload_size) {
-            $postId = isset($detail['id']) ? $detail['id'] : 'N/A';
+            $postId = $this->detailPostId($detail);
             $detail_size = strlen(wp_json_encode($detail));
             $errorMsg = sprintf(
                 'EventBridge envelope exceeds 256KB limit: PostID=%s, EnvelopeSize=%d bytes, DetailSize=%d bytes, DetailType=%s',
@@ -190,13 +190,13 @@ class EventBridgePutEvents
         $lastResponseCode = null;
         $attemptsMade = 0; // Requests actually sent, reported in the failure log
         $isPartialFailureRetryable = true; // Set for each partial failure
+        $lastWasThrottle = false;
         $timestamp = date('Y-m-d H:i:s');
 
         // Check if verbose logging is enabled (DRY principle)
         $verboseLogging = defined('WP_DEBUG') && WP_DEBUG && defined('WP_DEBUG_LOG') && WP_DEBUG_LOG;
 
-        // Extract post ID from detail if available (handle both legacy and envelope formats)
-        $postId = $detail['id'] ?? ($detail['data']['id'] ?? 'N/A');
+        $postId = $this->detailPostId($detail);
 
         // Retry loop with exponential backoff
         for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
@@ -273,8 +273,12 @@ class EventBridgePutEvents
                         ));
                     }
 
-                    // Determine if error is retryable (simplified logic)
                     $isRetryable = ($statusCode >= 500 && $statusCode < 600) || $statusCode === 429;
+                    $lastWasThrottle = false;
+                    if ($statusCode === 400 && $this->isThrottlingExceptionBody($responseBody)) {
+                        $isRetryable = true;
+                        $lastWasThrottle = true;
+                    }
 
                     // Retry if error is retryable and we haven't exceeded max retries
                     if ($isRetryable && $attempt < $maxRetries) {
@@ -424,7 +428,7 @@ class EventBridgePutEvents
         // Determine if the last error was transient based on response code
         $isLastErrorTransient = false;
         if (is_int($lastResponseCode)) {
-            $isLastErrorTransient = ($lastResponseCode >= 500 && $lastResponseCode < 600) || $lastResponseCode === 429;
+            $isLastErrorTransient = ($lastResponseCode >= 500 && $lastResponseCode < 600) || $lastResponseCode === 429 || ($lastResponseCode === 400 && $lastWasThrottle);
         } elseif ($lastResponseCode === 'WP_Error') {
             // WP_Error is considered transient
             $isLastErrorTransient = true;
@@ -464,7 +468,7 @@ class EventBridgePutEvents
     {
         $json = wp_json_encode($data);
         if ($json === false) {
-            $postId = isset($detail['id']) ? $detail['id'] : 'N/A';
+            $postId = $this->detailPostId($detail);
             $errorMsg = sprintf(
                 'Failed to JSON encode %s for DetailType=%s, PostID=%s',
                 $context,
@@ -511,6 +515,26 @@ class EventBridgePutEvents
         }
 
         return !$foundFailedEntry;
+    }
+
+    private function isThrottlingExceptionBody($responseBody)
+    {
+        $data = json_decode($responseBody, true);
+        if (!is_array($data) || !isset($data['__type']) || !is_string($data['__type'])) {
+            return false;
+        }
+        return strpos($data['__type'], 'ThrottlingException') !== false;
+    }
+
+    private function detailPostId($detail)
+    {
+        if (is_array($detail) && isset($detail['data']['id'])) {
+            return $detail['data']['id'];
+        }
+        if (is_array($detail) && isset($detail['id'])) {
+            return $detail['id'];
+        }
+        return 'N/A';
     }
 
     private function getSignatureKey($dateStamp)

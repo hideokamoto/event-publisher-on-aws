@@ -1,8 +1,30 @@
 <?php
 /**
- * Plugin activation callback
- * Initializes default options and validates AWS configuration
+ * Activation and deactivation callbacks.
  */
+
+/**
+ * Region accepted at activation: a valid EVENT_BRIDGE_REGION constant, else IMDS.
+ *
+ * @return string|null
+ */
+function eventbridge_activation_region()
+{
+    if (defined('EVENT_BRIDGE_REGION')) {
+        $region = constant('EVENT_BRIDGE_REGION');
+        if (is_string($region) && preg_match(EventBridgePutEvents::REGION_FORMAT_REGEX, $region) === 1) {
+            return $region;
+        }
+    }
+
+    $identity = eventbridge_get_instance_identity_imdsv2(false);
+    if (!empty($identity['region']) && preg_match(EventBridgePutEvents::REGION_FORMAT_REGEX, $identity['region']) === 1) {
+        return $identity['region'];
+    }
+
+    return null;
+}
+
 function eventbridge_post_events_activate()
 {
     // Initialize metrics with default values (matching EventBridgePostEvents class structure)
@@ -22,36 +44,22 @@ function eventbridge_post_events_activate()
     );
     add_option('eventbridge_settings', $default_settings, '', true);
 
-    // Validate AWS credentials - check both sources
     $activation_errors = array();
     $activation_warnings = array();
 
-    // Check for constant-based credentials
-    $has_constant_credentials = (defined('AWS_EVENTBRIDGE_ACCESS_KEY_ID') && !empty(constant('AWS_EVENTBRIDGE_ACCESS_KEY_ID')) &&
-                                 defined('AWS_EVENTBRIDGE_SECRET_ACCESS_KEY') && !empty(constant('AWS_EVENTBRIDGE_SECRET_ACCESS_KEY')));
-
-    // Check for instance role credentials (using IMDSv2)
-    $has_instance_role = eventbridge_check_instance_role_credentials();
-
-    // Fail activation only if NEITHER credential source is available
-    if (!$has_constant_credentials && !$has_instance_role) {
+    // Same order as a request: environment variables, wp-config constants, instance role.
+    if (eventbridge_resolve_credentials() === null) {
         $activation_errors[] = 'No AWS credentials available. Please either:';
-        $activation_errors[] = '1. Define AWS_EVENTBRIDGE_ACCESS_KEY_ID and AWS_EVENTBRIDGE_SECRET_ACCESS_KEY in wp-config.php, OR';
-        $activation_errors[] = '2. Ensure the plugin is running on an EC2 instance with an IAM role that has EventBridge PutEvents permissions';
+        $activation_errors[] = '1. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment, OR';
+        $activation_errors[] = '2. Define AWS_EVENTBRIDGE_ACCESS_KEY_ID and AWS_EVENTBRIDGE_SECRET_ACCESS_KEY in wp-config.php, OR';
+        $activation_errors[] = '3. Run on an EC2 instance whose IAM role can call events:PutEvents';
     }
 
-    // Validate region detection (using IMDSv2)
-    $identity = eventbridge_get_instance_identity_imdsv2(false); // Don't use cache during activation
-
-    if (!empty($identity['region'])) {
-        // Region detected successfully - log for confirmation
-        error_log(sprintf('[EventBridge] Plugin activated. Region detected: %s', $identity['region']));
-    } elseif (!defined('EVENT_BRIDGE_REGION') || empty(constant('EVENT_BRIDGE_REGION'))) {
-        // No region from IMDS and no fallback constant
+    $region = eventbridge_activation_region();
+    if ($region === null) {
         $activation_warnings[] = 'AWS region could not be detected from EC2 instance metadata and EVENT_BRIDGE_REGION is not defined. Please ensure the plugin is running on an EC2 instance or define EVENT_BRIDGE_REGION in wp-config.php.';
     } else {
-        // Using fallback region from constant
-        error_log(sprintf('[EventBridge] Plugin activated. Using fallback region from constant: %s', constant('EVENT_BRIDGE_REGION')));
+        error_log(sprintf('[EventBridge] Plugin activated. Region: %s', $region));
     }
 
     // Store activation errors/warnings for display
@@ -64,12 +72,16 @@ function eventbridge_post_events_activate()
             '<p><strong>The following errors prevented plugin activation:</strong></p>' .
             '<ul><li>' . implode('</li><li>', array_map('esc_html', $activation_errors)) . '</li></ul>' .
             '<h3>Configuration Options:</h3>' .
-            '<p><strong>Option 1: Static Credentials</strong><br>' .
-            'Add to wp-config.php:</p>' .
+            '<p><strong>Option 1: Environment variables</strong><br>' .
+            'Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the PHP process. ' .
+            'For temporary credentials also set AWS_SESSION_TOKEN.</p>' .
+            '<p><strong>Option 2: Static credentials in wp-config.php</strong><br>' .
+            'Add:</p>' .
             '<pre>define(\'AWS_EVENTBRIDGE_ACCESS_KEY_ID\', \'your-access-key-id\');<br>' .
             'define(\'AWS_EVENTBRIDGE_SECRET_ACCESS_KEY\', \'your-secret-access-key\');<br>' .
+            'define(\'AWS_EVENTBRIDGE_SESSION_TOKEN\', \'your-session-token\'); // Only for temporary keys<br>' .
             'define(\'EVENT_BRIDGE_REGION\', \'us-east-1\'); // Optional if not on EC2</pre>' .
-            '<p><strong>Option 2: EC2 Instance Role (Recommended)</strong><br>' .
+            '<p><strong>Option 3: EC2 Instance Role (Recommended)</strong><br>' .
             'Attach an IAM role to your EC2 instance with the following policy:</p>' .
             '<pre>{\n' .
             '  "Version": "2012-10-17",\n' .

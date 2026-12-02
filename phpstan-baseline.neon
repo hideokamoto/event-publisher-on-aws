@@ -15,7 +15,7 @@ parameters:
 		-
 			message: '#^Access to property \$ID on an unknown class WP_Post\.$#'
 			identifier: class.notFound
-			count: 6
+			count: 4
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -44,12 +44,6 @@ parameters:
 
 		-
 			message: '#^Constant HOUR_IN_SECONDS not found\.$#'
-			identifier: constant.notFound
-			count: 1
-			path: src/EventBridgePostEvents.php
-
-		-
-			message: '#^Constant WP_CONTENT_DIR not found\.$#'
 			identifier: constant.notFound
 			count: 1
 			path: src/EventBridgePostEvents.php
@@ -99,7 +93,7 @@ parameters:
 		-
 			message: '#^Function apply_filters not found\.$#'
 			identifier: function.notFound
-			count: 2
+			count: 4
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -129,7 +123,7 @@ parameters:
 		-
 			message: '#^Function delete_transient not found\.$#'
 			identifier: function.notFound
-			count: 5
+			count: 2
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -147,19 +141,19 @@ parameters:
 		-
 			message: '#^Function esc_attr not found\.$#'
 			identifier: function.notFound
-			count: 15
+			count: 12
 			path: src/EventBridgePostEvents.php
 
 		-
 			message: '#^Function esc_html__ not found\.$#'
 			identifier: function.notFound
-			count: 15
+			count: 19
 			path: src/EventBridgePostEvents.php
 
 		-
 			message: '#^Function esc_html_e not found\.$#'
 			identifier: function.notFound
-			count: 51
+			count: 45
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -225,19 +219,13 @@ parameters:
 		-
 			message: '#^Function get_transient not found\.$#'
 			identifier: function.notFound
-			count: 8
-			path: src/EventBridgePostEvents.php
-
-		-
-			message: '#^Function is_admin not found\.$#'
-			identifier: function.notFound
-			count: 1
+			count: 3
 			path: src/EventBridgePostEvents.php
 
 		-
 			message: '#^Function is_wp_error not found\.$#'
 			identifier: function.notFound
-			count: 4
+			count: 1
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -273,7 +261,7 @@ parameters:
 		-
 			message: '#^Function set_transient not found\.$#'
 			identifier: function.notFound
-			count: 19
+			count: 6
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -333,7 +321,7 @@ parameters:
 		-
 			message: '#^Function wp_kses_post not found\.$#'
 			identifier: function.notFound
-			count: 1
+			count: 2
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -352,18 +340,6 @@ parameters:
 			message: '#^Function wp_parse_args not found\.$#'
 			identifier: function.notFound
 			count: 1
-			path: src/EventBridgePostEvents.php
-
-		-
-			message: '#^Function wp_remote_retrieve_body not found\.$#'
-			identifier: function.notFound
-			count: 4
-			path: src/EventBridgePostEvents.php
-
-		-
-			message: '#^Function wp_remote_retrieve_response_code not found\.$#'
-			identifier: function.notFound
-			count: 4
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -403,12 +379,6 @@ parameters:
 			path: src/EventBridgePostEvents.php
 
 		-
-			message: '#^Property EventBridgePostEvents\:\:\$credentials is unused\.$#'
-			identifier: property.unused
-			count: 1
-			path: src/EventBridgePostEvents.php
-
-		-
 			message: '#^Function is_wp_error not found\.$#'
 			identifier: function.notFound
 			count: 1
@@ -427,33 +397,45 @@ parameters:
 			path: src/EventBridgePutEvents.php
 
 		-
+			message: '#^Function apply_filters not found\.$#'
+			identifier: function.notFound
+			count: 1
+			path: src/imds.php
+
+		-
+			message: '#^Function delete_transient not found\.$#'
+			identifier: function.notFound
+			count: 1
+			path: src/imds.php
+
+		-
 			message: '#^Function get_transient not found\.$#'
 			identifier: function.notFound
-			count: 2
+			count: 5
 			path: src/imds.php
 
 		-
 			message: '#^Function is_wp_error not found\.$#'
-			identifier: function.notFound
-			count: 3
-			path: src/imds.php
-
-		-
-			message: '#^Function set_transient not found\.$#'
 			identifier: function.notFound
 			count: 4
 			path: src/imds.php
 
 		-
+			message: '#^Function set_transient not found\.$#'
+			identifier: function.notFound
+			count: 13
+			path: src/imds.php
+
+		-
 			message: '#^Function wp_remote_retrieve_body not found\.$#'
 			identifier: function.notFound
-			count: 3
+			count: 4
 			path: src/imds.php
 
 		-
 			message: '#^Function wp_remote_retrieve_response_code not found\.$#'
 			identifier: function.notFound
-			count: 3
+			count: 4
 			path: src/imds.php
 
 		-
@@ -529,7 +511,7 @@ parameters:
 			path: uninstall.php
 
 		-
-			message: '#^Function wp_unschedule_event not found\.$#'
+			message: '#^Function wp_unschedule_hook not found\.$#'
 			identifier: function.notFound
 			count: 1
 			path: uninstall.php

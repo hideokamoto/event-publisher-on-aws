@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `eventbridge_should_send` filter. Return false to skip one event. Arguments are the default `true`, the detail type, and the post.
+- `eventbridge_event_payload` filter. Receives the envelope, the detail type, and the post. Return an array to replace the envelope.
+- `eventbridge_enabled_post_types` filter. Receives the saved post type list and the post type being checked. A non-public type can be allowed here. The settings screen still only saves public types.
+- `eventbridge_send_failed` now passes the send result as a fourth argument (`error`, `is_transient`, `response`).
+- `AWS_EVENTBRIDGE_SESSION_TOKEN` for temporary credentials defined in `wp-config.php`.
+- Activation accepts `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the same environment variables the plugin uses on each request.
+
+### Changed
+
+- A saved AWS region, or a valid `EVENT_BRIDGE_REGION` constant, skips IMDS. An invalid constant is ignored instead of crashing the first send. The failure notice shows that region.
+- Dismissing the failure notice hides it for 24 hours and leaves the failure count in place.
+- Async scheduling logs an error when `wp_schedule_single_event` does not accept the event. The setting text says delivery waits for wp-cron.
+- `api_url` uses the post type's `rest_namespace` and `rest_base`. It is empty when the type is not in the REST API.
+- HTTP 400 responses whose `__type` contains `ThrottlingException` are retried. Other HTTP 400 responses are still sent once.
+- Uninstall deletes cached IMDS credentials and uses `wp_unschedule_hook` for events still waiting on cron.
+- The envelope example below matches the fields the plugin sends. `data` does not include `content`.
+
 ### Fixed
 
 - EC2 instance-role credentials and the region are now resolved from IMDS in every context (REST API, WP-CLI, XML-RPC, frontend), not only in admin and wp-cron requests. Before, events triggered outside admin/wp-cron on hosts relying on the instance role were silently not sent, and the region fell back to `us-east-1` once the 24h region cache had expired. ([#36](https://github.com/hideokamoto/event-publisher-on-aws/issues/36))
@@ -68,8 +87,13 @@ If your downstream systems are consuming events from this plugin, you **must** u
   "data": {
     "id": "123",
     "title": "Post Title",
-    "content": "Post content",
-    "status": "publish"
+    "excerpt": "",
+    "status": "publish",
+    "previous_status": "draft",
+    "updated_at": 1769155200,
+    "permalink": "https://example.com/?p=123",
+    "api_url": "https://example.com/wp-json/wp/v2/posts/123",
+    "post_type": "post"
   }
 }
 ```

@@ -138,20 +138,14 @@ class AdminSettingsTest extends WP_UnitTestCase
      */
     public function test_settings_validation_invalid_values()
     {
-        $invalid_settings = [
+        $plugin = new \EventBridgePostEvents();
+        $sanitized = $plugin->sanitize_settings(array(
             'event_format' => 'invalid_format',
             'send_mode' => 'invalid_mode',
-        ];
+        ));
 
-        // Simulate sanitization logic
-        $valid_formats = ['envelope'];
-        $valid_modes = ['sync', 'async'];
-
-        $format_valid = in_array($invalid_settings['event_format'], $valid_formats, true);
-        $mode_valid = in_array($invalid_settings['send_mode'], $valid_modes, true);
-
-        $this->assertFalse($format_valid, 'Invalid format should not be valid');
-        $this->assertFalse($mode_valid, 'Invalid mode should not be valid');
+        $this->assertSame('envelope', $sanitized['event_format']);
+        $this->assertSame('async', $sanitized['send_mode']);
     }
 
     /**

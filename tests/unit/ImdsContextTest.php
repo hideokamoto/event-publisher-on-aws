@@ -215,7 +215,7 @@ class ImdsContextTest extends TestCase
         ];
         $this->transients[\EventBridgePostEvents::TRANSIENT_IMDS_CREDENTIALS] = $cached;
 
-        $this->assertSame($cached, $this->call_private('get_instance_credentials'));
+        $this->assertSame($cached, eventbridge_get_instance_credentials());
     }
 
     /**
@@ -225,7 +225,7 @@ class ImdsContextTest extends TestCase
     {
         $this->mock_imds_credentials_endpoint();
 
-        $credentials = $this->call_private('get_instance_credentials');
+        $credentials = eventbridge_get_instance_credentials();
 
         $this->assertIsArray($credentials);
         $this->assertSame('ASIAINSTANCEROLE', $credentials['AccessKeyId']);
@@ -271,7 +271,7 @@ class ImdsContextTest extends TestCase
         ];
         Functions\expect('wp_remote_get')->never();
 
-        $this->assertNull($this->call_private('get_instance_credentials'));
+        $this->assertNull(eventbridge_get_instance_credentials());
     }
 
     /**
