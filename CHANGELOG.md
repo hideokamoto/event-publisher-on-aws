@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- On hosts that are not on EC2, the first request of each IMDS failure cache period (5 minutes) waits up to the IMDS timeout (2 seconds) when credentials or the region must still be resolved from IMDS. A valid `EVENT_BRIDGE_REGION` constant or a saved region override skips that lookup. Define `EVENT_BRIDGE_REGION`, save a region override, or return `false` from `eventbridge_should_try_imds` to avoid the wait.
+- On hosts that are not on EC2, the first request of each IMDS failure cache period (5 minutes) waits on IMDS when credentials or the region must still be resolved from IMDS. The 2 second timeout applies to each HTTP call, so a token request followed by a role lookup can wait longer than 2 seconds. A valid `EVENT_BRIDGE_REGION` constant or a saved region override skips only the region lookup. Credential lookup still uses IMDS when no other credentials are configured. Define credentials and a region, or return `false` from `eventbridge_should_try_imds`, to avoid the wait.
 
 ## [2.0.0] - 2026-01-23
 

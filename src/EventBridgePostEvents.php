@@ -104,7 +104,7 @@ class EventBridgePostEvents
         add_action('before_delete_post', array($this, 'send_delete_post_event'), 10, 1);
 
         // 非同期EventBridge送信のアクションフック
-        add_action('eventbridge_async_send_event', array($this, 'async_send_event'), 10, 4);
+        add_action('eventbridge_async_send_event', array($this, 'async_send_event'), 10, 6);
 
         // Admin notice for failures
         add_action('admin_notices', array($this, 'display_failure_notice'));
@@ -588,7 +588,7 @@ class EventBridgePostEvents
         $region_constant = $this->locked_constant_value('EVENT_BRIDGE_REGION');
         $is_constant_override = $region_constant !== null && eventbridge_is_valid_region($region_constant);
         $current_value = $is_constant_override ? $region_constant : $value;
-        $detected_region = $this->region;
+        $detected_region = ($this->send_enabled && $this->region_source !== 'fallback') ? $this->region : '';
         ?>
         <input type="text"
                name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[aws_region_override]"
@@ -604,10 +604,14 @@ class EventBridgePostEvents
         <?php else: ?>
             <p class="description">
                 <?php
-                printf(
-                    esc_html__('Override the detected AWS region (%s). Leave blank to use instance metadata. If detection fails, events are not sent. Format: us-east-1, ap-northeast-1, etc.', 'eventbridge-post-events'),
-                    '<code>' . esc_html($detected_region) . '</code>'
-                );
+                if ($detected_region === '') {
+                    esc_html_e('No region was detected. Events are not sent until a region is set or instance metadata provides one. Format: us-east-1, ap-northeast-1, etc.', 'eventbridge-post-events');
+                } else {
+                    printf(
+                        esc_html__('Override the detected AWS region (%s). Leave blank to use instance metadata. If detection fails, events are not sent. Format: us-east-1, ap-northeast-1, etc.', 'eventbridge-post-events'),
+                        '<code>' . esc_html($detected_region) . '</code>'
+                    );
+                }
                 ?>
             </p>
         <?php endif; ?>
@@ -1111,7 +1115,7 @@ class EventBridgePostEvents
             $failure_details = get_option(self::OPTION_FAILURE_DETAILS, array('last_failure_time' => null, 'messages' => array()));
 
             // Use effective region (respects aws_region_override setting)
-            $effective_region = $this->region;
+            $effective_region = ($this->send_enabled && $this->region_source !== 'fallback') ? $this->region : '';
             ?>
 
             <!-- Diagnostics & Status Section -->
@@ -1603,11 +1607,14 @@ class EventBridgePostEvents
             return $this->do_send_event($event['source'], $event['detail_type'], $event['detail'], $event['event_bus_name']);
         }
 
+        $scheduled_post_id = isset($context['post_id']) ? (string) $context['post_id'] : '';
         wp_schedule_single_event(time(), 'eventbridge_async_send_event', array(
             $event['source'],
             $event['detail_type'],
             $event['detail'],
             $event['event_bus_name'],
+            $this->region,
+            $scheduled_post_id,
         ));
         if (function_exists('spawn_cron') && eventbridge_should_spawn_cron()) {
             spawn_cron();
@@ -1641,7 +1648,7 @@ class EventBridgePostEvents
         if (!is_array($filtered)
             || !isset($filtered['detail_type'], $filtered['detail'], $filtered['source'], $filtered['event_bus_name'])
             || !is_string($filtered['detail_type']) || $filtered['detail_type'] === ''
-            || !is_array($filtered['detail'])
+            || !$this->is_json_object($filtered['detail'])
             || !is_string($filtered['source']) || $filtered['source'] === ''
             || !is_string($filtered['event_bus_name']) || $filtered['event_bus_name'] === '') {
             $this->log_error('eventbridge_event filter returned an invalid event', array(
@@ -1651,6 +1658,17 @@ class EventBridgePostEvents
         }
 
         return $filtered;
+    }
+
+    /**
+     * EventBridge Detail must encode as a JSON object.
+     *
+     * @param mixed $value
+     * @return bool
+     */
+    private function is_json_object($value)
+    {
+        return is_array($value) && $value !== array() && !array_is_list($value);
     }
 
     /**
@@ -1716,8 +1734,24 @@ class EventBridgePostEvents
      * @param array $detail イベント詳細データ
      * @return array 送信結果（success, error, response）
      */
-    public function async_send_event($source, $detailType, $detail, $event_bus_name = null)
+    public function async_send_event($source, $detailType, $detail, $event_bus_name = null, $scheduled_region = null, $scheduled_post_id = null)
     {
+        if (is_string($scheduled_region) && $scheduled_region !== '' && $scheduled_region !== $this->region) {
+            $result = array(
+                'success' => false,
+                'error' => 'Scheduled region does not match the current region',
+                'response' => null,
+                'is_transient' => false,
+            );
+            $this->track_event_result($result);
+            $this->log_error('Skipped scheduled event because the region changed', array(
+                'scheduled_region' => $scheduled_region,
+                'region' => $this->region,
+                'post_id' => $scheduled_post_id,
+            ));
+            do_action('eventbridge_send_failed', $source, $detailType, $detail, $result);
+            return $result;
+        }
         return $this->do_send_event($source, $detailType, $detail, $event_bus_name);
     }
 
@@ -1982,6 +2016,7 @@ class EventBridgePostEvents
         $this->transient_failures = 0;
         $this->permanent_failures = 0;
         $this->save_metrics();
+        delete_transient(self::TRANSIENT_NOTICE_DISMISSED);
 
         // Clear failure details
         delete_option(self::OPTION_FAILURE_DETAILS);

@@ -63,16 +63,19 @@ function eventbridge_post_events_uninstall_remove_logs()
     if (!is_dir($log_dir)) {
         return;
     }
-    $entries = scandir($log_dir);
-    if (is_array($entries)) {
-        foreach ($entries as $entry) {
-            if ($entry === '.' || $entry === '..') {
-                continue;
-            }
-            $path = $log_dir . '/' . $entry;
-            if (is_file($path)) {
-                unlink($path);
-            }
+    $names = array(
+        'eventbridge.log',
+        '.htaccess',
+        'web.config',
+        'index.php',
+        '.htaccess.tmp',
+        'web.config.tmp',
+        'index.php.tmp',
+    );
+    foreach ($names as $name) {
+        $path = $log_dir . '/' . $name;
+        if (is_file($path) && function_exists('wp_delete_file')) {
+            wp_delete_file($path);
         }
     }
     rmdir($log_dir);

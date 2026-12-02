@@ -54,6 +54,36 @@ function eventbridge_get_imds_token($use_cache = true)
 }
 
 /**
+ * One GET with the IMDSv2 token. A 401 drops the cached token and retries once.
+ *
+ * @param string $url
+ * @param string $token
+ * @return array|\WP_Error
+ */
+function eventbridge_imds_get($url, &$token)
+{
+    $args = array(
+        'timeout' => 2,
+        'headers' => array('X-aws-ec2-metadata-token' => $token),
+    );
+    $response = wp_remote_get($url, $args);
+    $code = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+    if ($code !== 401) {
+        return $response;
+    }
+
+    delete_transient('eventbridge_imds_token');
+    $fresh = eventbridge_get_imds_token(false);
+    if (!is_string($fresh) || $fresh === '' || $fresh === $token) {
+        return $response;
+    }
+
+    $token = $fresh;
+    $args['headers']['X-aws-ec2-metadata-token'] = $token;
+    return wp_remote_get($url, $args);
+}
+
+/**
  * @param bool $use_cache Whether to use transient caching.
  * @return array Instance identity document, or an empty array on failure.
  */
@@ -81,10 +111,7 @@ function eventbridge_get_instance_identity_imdsv2($use_cache = true)
         return array();
     }
 
-    $response = wp_remote_get('http://169.254.169.254/latest/dynamic/instance-identity/document', array(
-        'headers' => array('X-aws-ec2-metadata-token' => $token),
-        'timeout' => 2,
-    ));
+    $response = eventbridge_imds_get('http://169.254.169.254/latest/dynamic/instance-identity/document', $token);
 
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
         if ($use_cache) {
@@ -171,10 +198,7 @@ function eventbridge_get_instance_role_credentials($use_cache = true)
         return null;
     }
 
-    $role_response = wp_remote_get('http://169.254.169.254/latest/meta-data/iam/security-credentials/', array(
-        'headers' => array('X-aws-ec2-metadata-token' => $token),
-        'timeout' => 2,
-    ));
+    $role_response = eventbridge_imds_get('http://169.254.169.254/latest/meta-data/iam/security-credentials/', $token);
 
     if (is_wp_error($role_response) || wp_remote_retrieve_response_code($role_response) !== 200) {
         if ($use_cache) {
@@ -199,10 +223,7 @@ function eventbridge_get_instance_role_credentials($use_cache = true)
         return null;
     }
 
-    $creds_response = wp_remote_get('http://169.254.169.254/latest/meta-data/iam/security-credentials/' . $role_name, array(
-        'headers' => array('X-aws-ec2-metadata-token' => $token),
-        'timeout' => 2,
-    ));
+    $creds_response = eventbridge_imds_get('http://169.254.169.254/latest/meta-data/iam/security-credentials/' . $role_name, $token);
 
     if (is_wp_error($creds_response) || wp_remote_retrieve_response_code($creds_response) !== 200) {
         if ($use_cache) {
@@ -220,25 +241,24 @@ function eventbridge_get_instance_role_credentials($use_cache = true)
         return null;
     }
 
+    $expiration = isset($creds['Expiration']) ? strtotime((string) $creds['Expiration']) : false;
+    $remaining = ($expiration === false) ? -1 : $expiration - time();
+    if ($remaining <= 0) {
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
+        return null;
+    }
+
     $credentials = array(
         'AccessKeyId' => $creds['AccessKeyId'],
         'SecretAccessKey' => $creds['SecretAccessKey'],
         'Token' => $creds['Token'],
-        'Expiration' => isset($creds['Expiration']) ? $creds['Expiration'] : null,
+        'Expiration' => $creds['Expiration'],
     );
 
-    if ($use_cache) {
-        $cache_duration = 3600;
-        if (!empty($creds['Expiration'])) {
-            $expiration = strtotime((string) $creds['Expiration']);
-            if ($expiration !== false) {
-                $time_until_expiry = $expiration - time() - 300;
-                if ($time_until_expiry > 0) {
-                    $cache_duration = min($cache_duration, $time_until_expiry);
-                }
-            }
-        }
-        set_transient($cache_key, $credentials, $cache_duration);
+    if ($use_cache && $remaining > 300) {
+        set_transient($cache_key, $credentials, (int) min(3600, $remaining - 300));
     }
 
     return $credentials;

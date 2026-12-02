@@ -248,6 +248,66 @@ class SessionResolutionTest extends TestCase
         $this->assertArrayNotHasKey('eventbridge_container_credentials', $this->transients);
     }
 
+    public function test_imds_401_refreshes_the_token_once(): void
+    {
+        $tokens = 0;
+        Functions\when('wp_remote_request')->alias(function () use (&$tokens) {
+            $tokens++;
+            return array(
+                'response' => array('code' => 200),
+                'body' => 'token-' . $tokens,
+            );
+        });
+        Functions\when('wp_remote_get')->alias(function ($url, $args) {
+            $token = $args['headers']['X-aws-ec2-metadata-token'];
+            if ($token === 'token-1') {
+                return array('response' => array('code' => 401), 'body' => '');
+            }
+            if (substr($url, -1) === '/') {
+                return array('response' => array('code' => 200), 'body' => 'my-instance-role');
+            }
+            return array(
+                'response' => array('code' => 200),
+                'body' => json_encode(array(
+                    'AccessKeyId' => 'ASIAFRESH',
+                    'SecretAccessKey' => 'fresh-secret',
+                    'Token' => 'fresh-token',
+                    'Expiration' => gmdate('Y-m-d\TH:i:s\Z', time() + 3600),
+                )),
+            );
+        });
+
+        $credentials = eventbridge_get_instance_role_credentials();
+
+        $this->assertSame('ASIAFRESH', $credentials['AccessKeyId']);
+        $this->assertSame(2, $tokens);
+    }
+
+    public function test_expired_instance_role_credentials_are_rejected(): void
+    {
+        Functions\when('wp_remote_request')->justReturn(array(
+            'response' => array('code' => 200),
+            'body' => 'imds-token',
+        ));
+        Functions\when('wp_remote_get')->alias(function ($url) {
+            if (substr($url, -1) === '/') {
+                return array('response' => array('code' => 200), 'body' => 'my-instance-role');
+            }
+            return array(
+                'response' => array('code' => 200),
+                'body' => json_encode(array(
+                    'AccessKeyId' => 'ASIASTALE',
+                    'SecretAccessKey' => 'stale-secret',
+                    'Token' => 'stale-token',
+                    'Expiration' => gmdate('Y-m-d\TH:i:s\Z', time() - 30),
+                )),
+            );
+        });
+
+        $this->assertNull(eventbridge_get_instance_role_credentials());
+        $this->assertArrayNotHasKey('eventbridge_imds_credentials', $this->transients);
+    }
+
     public function test_spawn_cron_runs_when_wp_cron_is_left_on(): void
     {
         if ((defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) || (defined('ALTERNATE_WP_CRON') && ALTERNATE_WP_CRON)) {

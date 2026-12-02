@@ -129,13 +129,13 @@ parameters:
 		-
 			message: '#^Function delete_transient not found\.$#'
 			identifier: function.notFound
-			count: 1
+			count: 2
 			path: src/EventBridgePostEvents.php
 
 		-
 			message: '#^Function do_action not found\.$#'
 			identifier: function.notFound
-			count: 2
+			count: 3
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -159,7 +159,7 @@ parameters:
 		-
 			message: '#^Function esc_html_e not found\.$#'
 			identifier: function.notFound
-			count: 53
+			count: 54
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -411,6 +411,12 @@ parameters:
 		-
 			message: '#^Function delete_transient not found\.$#'
 			identifier: function.notFound
+			count: 2
+			path: src/imds.php
+
+		-
+			message: '#^Function eventbridge_imds_get\(\) has invalid return type WP_Error\.$#'
+			identifier: class.notFound
 			count: 1
 			path: src/imds.php
 
@@ -423,13 +429,13 @@ parameters:
 		-
 			message: '#^Function is_wp_error not found\.$#'
 			identifier: function.notFound
-			count: 4
+			count: 5
 			path: src/imds.php
 
 		-
 			message: '#^Function set_transient not found\.$#'
 			identifier: function.notFound
-			count: 12
+			count: 13
 			path: src/imds.php
 
 		-
@@ -441,7 +447,7 @@ parameters:
 		-
 			message: '#^Function wp_remote_retrieve_response_code not found\.$#'
 			identifier: function.notFound
-			count: 4
+			count: 5
 			path: src/imds.php
 
 		-
