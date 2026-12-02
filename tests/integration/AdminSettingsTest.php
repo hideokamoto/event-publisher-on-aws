@@ -144,7 +144,7 @@ class AdminSettingsTest extends WP_UnitTestCase
             'send_mode' => 'invalid_mode',
         ));
 
-        $this->assertSame('envelope', $sanitized['event_format']);
+        $this->assertArrayNotHasKey('event_format', $sanitized);
         $this->assertSame('async', $sanitized['send_mode']);
     }
 

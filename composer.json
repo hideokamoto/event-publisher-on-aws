@@ -29,6 +29,7 @@
     ],
     "files": [
       "src/imds.php",
+      "src/session.php",
       "src/lifecycle.php"
     ]
   },

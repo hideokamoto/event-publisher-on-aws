@@ -1,12 +1,10 @@
 <?php
-
-require_once __DIR__ . '/imds.php';
-require_once __DIR__ . '/EventBridgePutEvents.php';
-
 class EventBridgePostEvents
 {
     private $region;
     private $client;
+    private $client_bus = null;
+    private $send_enabled = false;
     private $access_key;
     private $secret_key;
     private $session_token;
@@ -29,19 +27,18 @@ class EventBridgePostEvents
     const FAILURE_THRESHOLD = 5; // Number of failures before showing admin notice
 
     // IMDS cache transient keys
-    const TRANSIENT_IMDS_TOKEN = EVENTBRIDGE_TRANSIENT_IMDS_TOKEN;
-    const TRANSIENT_IMDS_IDENTITY = EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY;
-    const TRANSIENT_IMDS_CREDENTIALS = EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS;
-    const TRANSIENT_IMDS_FAILED = EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED;
-    const TRANSIENT_IMDS_CREDENTIALS_FAILED = EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED;
-    const TRANSIENT_CACHED_REGION = EVENTBRIDGE_TRANSIENT_CACHED_REGION;
+    const TRANSIENT_IMDS_TOKEN = 'eventbridge_imds_token';
+    const TRANSIENT_IMDS_IDENTITY = 'eventbridge_imds_identity';
+    const TRANSIENT_IMDS_CREDENTIALS = 'eventbridge_imds_credentials';
+    const TRANSIENT_IMDS_FAILED = 'eventbridge_imds_failed';
+    const TRANSIENT_IMDS_IDENTITY_FAILED = 'eventbridge_imds_identity_failed';
+    const TRANSIENT_IMDS_CREDENTIALS_FAILED = 'eventbridge_imds_credentials_failed';
+    const TRANSIENT_CONTAINER_CREDENTIALS = 'eventbridge_container_credentials';
+    const TRANSIENT_CONTAINER_CREDENTIALS_FAILED = 'eventbridge_container_credentials_failed';
+    const TRANSIENT_CACHED_REGION = 'eventbridge_cached_region';
 
     // IMDS configuration
-    const IMDS_BASE_URL = EVENTBRIDGE_IMDS_BASE_URL;
-    const IMDS_TIMEOUT = EVENTBRIDGE_IMDS_TIMEOUT;
-
-    // IMDS cache durations
-    const REGION_CACHE_DURATION = 86400;       // 24 hours for cached region from IMDS
+    const IMDS_BASE_URL = 'http://169.254.169.254';
 
     // Valid setting values
     const VALID_SEND_MODES = array('sync', 'async');
@@ -53,123 +50,6 @@ class EventBridgePostEvents
     // Settings defaults
     private $settings;
 
-    /**
-     * Get AWS credentials from environment variables, WordPress constants, or EC2 instance role
-     * Resolution order: environment variables → WordPress constants → EC2 instance role → null
-     *
-     * @return array|null Array with 'access_key_id', 'secret_access_key', 'session_token' (optional), and 'source', or null if not available
-     */
-    private function get_aws_credentials()
-    {
-        $credentials = eventbridge_resolve_credentials();
-        if ($credentials === null) {
-            $this->log_error('AWS credentials could not be resolved from any source');
-            return null;
-        }
-
-        if ($credentials['source'] === 'environment') {
-            $this->log_debug('AWS credentials resolved from environment variables');
-        } elseif ($credentials['source'] === 'constants') {
-            $this->log_debug('AWS credentials resolved from WordPress constants');
-        } else {
-            $this->log_debug('AWS credentials resolved from EC2 instance role');
-        }
-
-        return $credentials;
-    }
-
-    /**
-     * Region chosen before IMDS: a valid constant, else a valid saved override.
-     *
-     * @return array|null Array with 'region' and 'source', or null when neither applies.
-     */
-    private function configured_region()
-    {
-        if (defined('EVENT_BRIDGE_REGION')) {
-            $region = constant('EVENT_BRIDGE_REGION');
-            if (is_string($region) && $this->validate_region_format($region)) {
-                return array(
-                    'region' => $region,
-                    'source' => 'constant',
-                );
-            }
-            if (is_string($region) && trim($region) !== '') {
-                error_log(sprintf(
-                    '[EventBridge] EVENT_BRIDGE_REGION constant has invalid format: %s',
-                    $region
-                ));
-            }
-        }
-
-        $stored = '';
-        if (is_array($this->settings) && isset($this->settings['aws_region_override']) && is_string($this->settings['aws_region_override'])) {
-            $stored = $this->settings['aws_region_override'];
-        }
-        if ($stored !== '' && $this->validate_region_format($stored)) {
-            return array(
-                'region' => $stored,
-                'source' => 'setting',
-            );
-        }
-
-        return null;
-    }
-
-    private function get_aws_region()
-    {
-        $configured = $this->configured_region();
-        if ($configured !== null) {
-            return $configured;
-        }
-
-        $cached_region_data = get_transient(self::TRANSIENT_CACHED_REGION);
-        if (is_array($cached_region_data) && isset($cached_region_data['region']) && $this->validate_region_format($cached_region_data['region'])) {
-            $source = isset($cached_region_data['source']) ? $cached_region_data['source'] : 'metadata';
-            return array(
-                'region' => $cached_region_data['region'],
-                'source' => $source . '_cached',
-            );
-        }
-        if ($cached_region_data !== false) {
-            delete_transient(self::TRANSIENT_CACHED_REGION);
-        }
-
-        $should_try_imds = $this->should_try_imds();
-        if ($should_try_imds) {
-            $identity = eventbridge_get_instance_identity_imdsv2(true);
-            if (!empty($identity['region']) && $this->validate_region_format($identity['region'])) {
-                $region_data = array(
-                    'region' => $identity['region'],
-                    'source' => 'metadata',
-                );
-                set_transient(self::TRANSIENT_CACHED_REGION, $region_data, self::REGION_CACHE_DURATION);
-                return $region_data;
-            }
-        }
-
-        if (!$should_try_imds) {
-            error_log('[EventBridge] IMDS disabled by eventbridge_should_try_imds filter: Using fallback region us-east-1 (no cached region available)');
-        } else {
-            error_log('[EventBridge] IMDS detection failed: Using fallback region us-east-1');
-        }
-        return array(
-            'region' => 'us-east-1',
-            'source' => 'fallback',
-        );
-    }
-
-    /**
-     * Validate AWS region format using regex pattern
-     *
-     * @param string $region Region string to validate
-     * @return bool True if valid, false otherwise
-     */
-    private function validate_region_format($region)
-    {
-        // AWS region format: 2-3 letter prefix, dash, geographic area, dash, number
-        // Examples: us-east-1, eu-west-2, ap-southeast-1, us-gov-west-1
-        return preg_match(EventBridgePutEvents::REGION_FORMAT_REGEX, $region) === 1;
-    }
 
     public function __construct()
     {
@@ -181,32 +61,30 @@ class EventBridgePostEvents
         add_action('admin_init', array($this, 'register_settings'));
         add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_styles'));
 
-        // Get AWS credentials using resolution order: env vars → constants → instance role
-        $credentials = $this->get_aws_credentials();
+        $credentials = eventbridge_resolve_credentials();
         if ($credentials === null) {
             add_action('admin_notices', function() {
                 ?>
                 <div class="notice notice-error">
-                    <p><?php esc_html_e('EventBridge Post Events: AWS credentials are not configured. Please set environment variables (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY), wp-config.php constants (AWS_EVENTBRIDGE_ACCESS_KEY_ID, AWS_EVENTBRIDGE_SECRET_ACCESS_KEY), or EC2 instance role.', 'eventbridge-post-events'); ?></p>
+                    <p><?php esc_html_e('EventBridge Post Events: AWS credentials are not configured. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, the AWS_EVENTBRIDGE_ACCESS_KEY_ID and AWS_EVENTBRIDGE_SECRET_ACCESS_KEY constants, AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or an EC2 instance role. The eventbridge_credentials filter can supply keys instead.', 'eventbridge-post-events'); ?></p>
                 </div>
                 <?php
             });
             return;
         }
 
-        // Store credential source
         $this->credential_source = $credentials['source'];
-
-        // Get region using resolution order: constant → metadata → fallback
-        $region_info = $this->get_aws_region();
+        $region_override = '';
+        if (isset($this->settings['aws_region_override']) && is_string($this->settings['aws_region_override'])) {
+            $region_override = $this->settings['aws_region_override'];
+        }
+        $region_info = eventbridge_resolve_region($region_override);
         $this->region = $region_info['region'];
         $this->region_source = $region_info['source'];
-
-        // Store credentials for lazy client initialization
+        $this->send_enabled = $region_info['send'];
         $this->access_key = $credentials['access_key_id'];
         $this->secret_key = $credentials['secret_access_key'];
-        $this->session_token = isset($credentials['session_token']) ? $credentials['session_token'] : null;
-        // Note: Client will be initialized after settings are loaded to get event_bus_name
+        $this->session_token = $credentials['session_token'];
         $this->client = null;
 
         // Log plugin initialization
@@ -226,10 +104,7 @@ class EventBridgePostEvents
         add_action('before_delete_post', array($this, 'send_delete_post_event'), 10, 1);
 
         // 非同期EventBridge送信のアクションフック
-        add_action('eventbridge_async_send_event', array($this, 'async_send_event'), 10, 3);
-
-        // EventBridge送信失敗時のハンドラー
-        add_action('eventbridge_send_failed', array($this, 'handle_send_failure'), 10, 4);
+        add_action('eventbridge_async_send_event', array($this, 'async_send_event'), 10, 6);
 
         // Admin notice for failures
         add_action('admin_notices', array($this, 'display_failure_notice'));
@@ -242,39 +117,47 @@ class EventBridgePostEvents
     }
 
     /**
-     * Get the effective AWS region considering aws_region_override setting
-     *
-     * @return string The effective region to use
+     * @param string      $event_bus_name
+     * @param string|null $region A region saved with a cron job. Null uses the current setting.
+     * @return EventBridgePutEvents|null
      */
-    private function get_effective_region()
+    private function get_client($event_bus_name, $region = null)
     {
-        $configured = $this->configured_region();
-        if ($configured !== null) {
-            return $configured['region'];
+        $explicit = is_string($region) && $region !== '';
+        $region_to_use = $explicit ? $region : $this->region;
+        if (!eventbridge_is_valid_region($region_to_use)) {
+            return null;
         }
-        return is_string($this->region) ? $this->region : '';
+        if (!$explicit && !$this->send_enabled) {
+            return null;
+        }
+
+        if ($region_to_use === $this->region && $this->send_enabled) {
+            if ($this->client === null || $this->client_bus !== $event_bus_name) {
+                $this->client = $this->make_client($event_bus_name, $region_to_use);
+                $this->client_bus = $event_bus_name;
+            }
+            return $this->client;
+        }
+
+        return $this->make_client($event_bus_name, $region_to_use);
     }
 
     /**
-     * Get EventBridge client (lazy initialization)
-     *
+     * @param string $event_bus_name
+     * @param string $region
      * @return EventBridgePutEvents
      */
-    private function get_client()
+    private function make_client($event_bus_name, $region)
     {
-        if ($this->client === null) {
-            $event_bus_name = $this->get_setting('event_bus_name');
-            $effective_region = $this->get_effective_region();
-            $this->client = new EventBridgePutEvents(
-                $this->access_key,
-                $this->secret_key,
-                $effective_region,
-                $this->session_token,
-                $event_bus_name,
-                $this
-            );
-        }
-        return $this->client;
+        return new EventBridgePutEvents(
+            $this->access_key,
+            $this->secret_key,
+            $region,
+            $this->session_token,
+            $event_bus_name,
+            $this
+        );
     }
 
     /**
@@ -284,16 +167,7 @@ class EventBridgePostEvents
      */
     private function get_default_settings()
     {
-        return array(
-            'event_format' => 'envelope',
-            'send_mode' => 'async',       // 'sync' or 'async'
-            'event_bus_name' => 'default',
-            'event_source_name' => 'wordpress',
-            'aws_region_override' => '',
-            'enabled_post_types' => array('post'), // Post types to send events for
-            'enable_debug_logging' => false,
-            'debug_log_level' => 'error',
-        );
+        return eventbridge_default_settings();
     }
 
     /**
@@ -325,7 +199,6 @@ class EventBridgePostEvents
         $constant_map = array(
             'event_bus_name' => 'EVENT_BUS_NAME',
             'event_source_name' => 'EVENT_SOURCE_NAME',
-            'aws_region_override' => 'EVENT_BRIDGE_REGION',
         );
 
         // Check for constant overrides first (highest priority)
@@ -333,9 +206,7 @@ class EventBridgePostEvents
         if (isset($constant_map[$key]) && defined($constant_map[$key])) {
             $constant_value = constant($constant_map[$key]);
             if (is_string($constant_value) && trim($constant_value) !== '') {
-                if ($key !== 'aws_region_override' || $this->validate_region_format($constant_value)) {
-                    return $constant_value;
-                }
+                return $constant_value;
             }
         }
 
@@ -363,20 +234,41 @@ class EventBridgePostEvents
      */
     private function sanitize_and_validate_setting($input, $key, $regex, $error_code, $error_message, $default)
     {
-        if (isset($input[$key]) && !empty($input[$key])) {
+        $previous = (isset($this->settings[$key]) && $this->settings[$key] !== '')
+            ? $this->settings[$key]
+            : $default;
+
+        if (isset($input[$key]) && $input[$key] !== '') {
             $value = sanitize_text_field($input[$key]);
             if (preg_match($regex, $value)) {
                 return $value;
-            } else {
-                add_settings_error(
-                    self::OPTION_SETTINGS,
-                    $error_code,
-                    $error_message
-                );
-                return $default;
             }
+            add_settings_error(
+                self::OPTION_SETTINGS,
+                $error_code,
+                $error_message
+            );
+            return $previous;
         }
         return $default;
+    }
+
+    /**
+     * Non-empty constant that replaces the saved setting.
+     *
+     * @param string $name
+     * @return string|null
+     */
+    private function locked_constant_value($name)
+    {
+        if (!defined($name)) {
+            return null;
+        }
+        $value = constant($name);
+        if (!is_string($value) || trim($value) === '') {
+            return null;
+        }
+        return $value;
     }
 
     /**
@@ -471,7 +363,7 @@ class EventBridgePostEvents
 
         add_settings_field(
             'send_mode',
-            __('送信モード', 'eventbridge-post-events'),
+            __('Send mode', 'eventbridge-post-events'),
             array($this, 'render_send_mode_field'),
             'eventbridge-settings',
             'eventbridge_main_section'
@@ -479,7 +371,7 @@ class EventBridgePostEvents
 
         add_settings_field(
             'enabled_post_types',
-            __('送信対象の投稿タイプ', 'eventbridge-post-events'),
+            __('Post types', 'eventbridge-post-events'),
             array($this, 'render_post_types_field'),
             'eventbridge-settings',
             'eventbridge_main_section'
@@ -530,47 +422,51 @@ class EventBridgePostEvents
         $sanitized = array();
         $defaults = $this->get_default_settings();
 
-        // Always use envelope format
-        $sanitized['event_format'] = 'envelope';
-
         // Sanitize send_mode
         $sanitized['send_mode'] = isset($input['send_mode']) && in_array($input['send_mode'], self::VALID_SEND_MODES, true)
             ? $input['send_mode']
             : $defaults['send_mode'];
 
-        $overridable = array(
-            'event_bus_name' => array(
-                'constant' => 'EVENT_BUS_NAME',
-                'regex' => '/^([a-zA-Z0-9._\-]{1,256}|arn:aws:events:[a-z]{2,3}(-[a-z]+)+-\d+:\d{12}:event-bus\/[a-zA-Z0-9._\-\/]{1,256})$/',
-                'error_code' => 'invalid_event_bus_name',
-                'error_message' => __('Event Bus Name must be a valid name (alphanumeric, hyphens, underscores, dots; max 256 chars) or a valid ARN (e.g., arn:aws:events:us-east-1:123456789012:event-bus/my-bus, arn:aws:events:us-gov-west-1:123456789012:event-bus/my-bus).', 'eventbridge-post-events'),
-            ),
-            'event_source_name' => array(
-                'constant' => 'EVENT_SOURCE_NAME',
-                'regex' => '/^[a-zA-Z0-9._\-\/]{1,256}$/',
-                'error_code' => 'invalid_event_source_name',
-                'error_message' => __('Event Source Name must contain only alphanumeric characters, hyphens, underscores, dots, and forward slashes (max 256 characters).', 'eventbridge-post-events'),
-            ),
-            'aws_region_override' => array(
-                'constant' => 'EVENT_BRIDGE_REGION',
-                'regex' => EventBridgePutEvents::REGION_FORMAT_REGEX,
-                'error_code' => 'invalid_aws_region',
-                'error_message' => __('AWS Region Override must be in valid format (e.g., us-east-1, ap-northeast-1, us-gov-west-1).', 'eventbridge-post-events'),
-            ),
-        );
-        foreach ($overridable as $key => $field) {
-            if (defined($field['constant']) && !isset($input[$key])) {
-                $sanitized[$key] = isset($this->settings[$key]) ? $this->settings[$key] : $defaults[$key];
-            } else {
-                $sanitized[$key] = $this->sanitize_and_validate_setting(
-                    $input,
-                    $key,
-                    $field['regex'],
-                    $field['error_code'],
-                    $field['error_message'],
-                    $defaults[$key]
-                );
-            }
+        $bus_regex = '/^([a-zA-Z0-9._\-]{1,256}|arn:(aws|aws-us-gov|aws-cn):events:[a-z]{2,3}(-[a-z]+)+-\d+:\d{12}:event-bus\/[a-zA-Z0-9._\-\/]{1,256})$/';
+        if ($this->locked_constant_value('EVENT_BUS_NAME') !== null && !isset($input['event_bus_name'])) {
+            $sanitized['event_bus_name'] = isset($this->settings['event_bus_name']) ? $this->settings['event_bus_name'] : $defaults['event_bus_name'];
+        } else {
+            $sanitized['event_bus_name'] = $this->sanitize_and_validate_setting(
+                $input,
+                'event_bus_name',
+                $bus_regex,
+                'invalid_event_bus_name',
+                __('Event Bus Name must be a valid name (alphanumeric, hyphens, underscores, dots; max 256 chars) or a valid ARN in the aws, aws-us-gov, or aws-cn partition.', 'eventbridge-post-events'),
+                $defaults['event_bus_name']
+            );
+        }
+
+        if ($this->locked_constant_value('EVENT_SOURCE_NAME') !== null && !isset($input['event_source_name'])) {
+            $sanitized['event_source_name'] = isset($this->settings['event_source_name']) ? $this->settings['event_source_name'] : $defaults['event_source_name'];
+        } else {
+            $sanitized['event_source_name'] = $this->sanitize_and_validate_setting(
+                $input,
+                'event_source_name',
+                '/^[a-zA-Z0-9._\-\/]{1,256}$/',
+                'invalid_event_source_name',
+                __('Event Source Name must contain only alphanumeric characters, hyphens, underscores, dots, and forward slashes (max 256 characters).', 'eventbridge-post-events'),
+                $defaults['event_source_name']
+            );
+        }
+
+        $region_constant = $this->locked_constant_value('EVENT_BRIDGE_REGION');
+        $region_locked = $region_constant !== null && eventbridge_is_valid_region($region_constant);
+        if ($region_locked && !isset($input['aws_region_override'])) {
+            $sanitized['aws_region_override'] = isset($this->settings['aws_region_override']) ? $this->settings['aws_region_override'] : $defaults['aws_region_override'];
+        } else {
+            $sanitized['aws_region_override'] = $this->sanitize_and_validate_setting(
+                $input,
+                'aws_region_override',
+                EventBridgePutEvents::REGION_FORMAT_REGEX,
+                'invalid_aws_region',
+                __('AWS Region Override must be in valid format (e.g., us-east-1, ap-northeast-1, us-gov-west-1).', 'eventbridge-post-events'),
+                $defaults['aws_region_override']
+            );
         }
 
         // Sanitize enabled_post_types
@@ -600,7 +496,6 @@ class EventBridgePostEvents
 
         // Log settings save
         $this->log_info('Plugin settings saved', array(
-            'event_format' => $sanitized['event_format'],
             'send_mode' => $sanitized['send_mode'],
             'debug_logging' => $sanitized['enable_debug_logging'] ? 'enabled' : 'disabled',
             'log_level' => $sanitized['debug_log_level']
@@ -655,59 +550,90 @@ class EventBridgePostEvents
      */
     public function render_event_bus_name_field()
     {
-        $this->render_constant_text_field(
-            'event_bus_name',
-            'EVENT_BUS_NAME',
-            esc_html__('The name of the EventBridge event bus (e.g., default, custom-bus) or ARN (e.g., arn:aws:events:us-east-1:123456789012:event-bus/my-bus). Max 256 characters.', 'eventbridge-post-events')
-        );
-    }
-
-    public function render_event_source_name_field()
-    {
-        $this->render_constant_text_field(
-            'event_source_name',
-            'EVENT_SOURCE_NAME',
-            esc_html__('The source identifier for events (e.g., wordpress, com.example.app, aws.partner/source). Max 256 characters.', 'eventbridge-post-events')
-        );
-    }
-
-    public function render_aws_region_field()
-    {
-        $detected = is_string($this->region) ? $this->region : '';
-        $this->render_constant_text_field(
-            'aws_region_override',
-            'EVENT_BRIDGE_REGION',
-            sprintf(
-                esc_html__('Override the detected AWS region (%s). Leave blank to use instance metadata. Format: us-east-1, ap-northeast-1, etc.', 'eventbridge-post-events'),
-                '<code>' . esc_html($detected) . '</code>'
-            ),
-            $detected
-        );
-    }
-
-    private function render_constant_text_field($option_key, $constant_name, $description_html, $placeholder = '')
-    {
-        $value = isset($this->settings[$option_key]) ? $this->settings[$option_key] : '';
-        $is_constant_override = defined($constant_name);
-        if ($is_constant_override && $constant_name === 'EVENT_BRIDGE_REGION') {
-            $region_constant = constant($constant_name);
-            $is_constant_override = is_string($region_constant) && $this->validate_region_format($region_constant);
-        }
-        $shown = $is_constant_override ? constant($constant_name) : $this->get_setting($option_key);
+        $value = $this->settings['event_bus_name'];
+        $current_value = $this->get_setting('event_bus_name');
+        $is_constant_override = $this->locked_constant_value('EVENT_BUS_NAME') !== null;
         ?>
         <input type="text"
-               name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[<?php echo esc_attr($option_key); ?>]"
+               name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[event_bus_name]"
                value="<?php echo esc_attr($value); ?>"
                class="regular-text"
-               placeholder="<?php echo esc_attr($placeholder); ?>"
                <?php echo $is_constant_override ? 'disabled' : ''; ?>>
         <?php if ($is_constant_override): ?>
             <p class="description" style="color: #d63638;">
-                <strong><?php echo esc_html(sprintf(__('Overridden by %s constant:', 'eventbridge-post-events'), $constant_name)); ?></strong>
-                <code><?php echo esc_html((string) $shown); ?></code>
+                <strong><?php esc_html_e('Overridden by EVENT_BUS_NAME constant:', 'eventbridge-post-events'); ?></strong>
+                <code><?php echo esc_html($current_value); ?></code>
             </p>
         <?php else: ?>
-            <p class="description"><?php echo wp_kses_post($description_html); ?></p>
+            <p class="description">
+                <?php esc_html_e('The name of the EventBridge event bus (e.g., default, custom-bus) or ARN (e.g., arn:aws:events:us-east-1:123456789012:event-bus/my-bus). Max 256 characters.', 'eventbridge-post-events'); ?>
+            </p>
+        <?php endif; ?>
+        <?php
+    }
+
+    /**
+     * Render event source name field
+     */
+    public function render_event_source_name_field()
+    {
+        $value = $this->settings['event_source_name'];
+        $current_value = $this->get_setting('event_source_name');
+        $is_constant_override = $this->locked_constant_value('EVENT_SOURCE_NAME') !== null;
+        ?>
+        <input type="text"
+               name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[event_source_name]"
+               value="<?php echo esc_attr($value); ?>"
+               class="regular-text"
+               <?php echo $is_constant_override ? 'disabled' : ''; ?>>
+        <?php if ($is_constant_override): ?>
+            <p class="description" style="color: #d63638;">
+                <strong><?php esc_html_e('Overridden by EVENT_SOURCE_NAME constant:', 'eventbridge-post-events'); ?></strong>
+                <code><?php echo esc_html($current_value); ?></code>
+            </p>
+        <?php else: ?>
+            <p class="description">
+                <?php esc_html_e('The source identifier for events (e.g., wordpress, com.example.app, aws.partner/source). Max 256 characters.', 'eventbridge-post-events'); ?>
+            </p>
+        <?php endif; ?>
+        <?php
+    }
+
+    /**
+     * Render AWS region override field
+     */
+    public function render_aws_region_field()
+    {
+        $value = $this->settings['aws_region_override'];
+        $region_constant = $this->locked_constant_value('EVENT_BRIDGE_REGION');
+        $is_constant_override = $region_constant !== null && eventbridge_is_valid_region($region_constant);
+        $current_value = $is_constant_override ? $region_constant : $value;
+        $detected_region = ($this->send_enabled && $this->region_source !== 'fallback') ? $this->region : '';
+        ?>
+        <input type="text"
+               name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[aws_region_override]"
+               value="<?php echo esc_attr($value); ?>"
+               class="regular-text"
+               placeholder="<?php echo esc_attr($detected_region); ?>"
+               <?php echo $is_constant_override ? 'disabled' : ''; ?>>
+        <?php if ($is_constant_override): ?>
+            <p class="description" style="color: #d63638;">
+                <strong><?php esc_html_e('Overridden by EVENT_BRIDGE_REGION constant:', 'eventbridge-post-events'); ?></strong>
+                <code><?php echo esc_html($current_value); ?></code>
+            </p>
+        <?php else: ?>
+            <p class="description">
+                <?php
+                if ($detected_region === '') {
+                    esc_html_e('No region was detected. Events are not sent until a region is set or instance metadata provides one. Format: us-east-1, ap-northeast-1, etc.', 'eventbridge-post-events');
+                } else {
+                    printf(
+                        esc_html__('Override the detected AWS region (%s). Leave blank to use instance metadata. If detection fails, events are not sent. Format: us-east-1, ap-northeast-1, etc.', 'eventbridge-post-events'),
+                        '<code>' . esc_html($detected_region) . '</code>'
+                    );
+                }
+                ?>
+            </p>
         <?php endif; ?>
         <?php
     }
@@ -717,9 +643,9 @@ class EventBridgePostEvents
      */
     public function render_section_description()
     {
-        echo '<p>' . esc_html__('EventBridgeへのイベント送信方法を設定します。', 'eventbridge-post-events') . '</p>';
-        echo '<p>' . esc_html__('detail-type は post.published、post.updated、post.scheduled、post.unpublished、post.deleted、connection.test です。', 'eventbridge-post-events') . '</p>';
-        echo '<p>' . esc_html__('公開系の data は id、title、excerpt、status、previous_status、updated_at、permalink、api_url、post_type です。削除は id と post_type です。本文は含みません。', 'eventbridge-post-events') . '</p>';
+        echo '<p>' . esc_html__('Choose how events are sent to EventBridge.', 'eventbridge-post-events') . '</p>';
+        echo '<p>' . esc_html__('Detail types are post.published, post.updated, post.scheduled, post.unpublished, post.deleted, and connection.test.', 'eventbridge-post-events') . '</p>';
+        echo '<p>' . esc_html__('Publishing events send id, title, excerpt, status, previous_status, updated_at, permalink, api_url, and post_type in data. Delete events send id and post_type. The post content is not included.', 'eventbridge-post-events') . '</p>';
     }
 
     /**
@@ -732,16 +658,16 @@ class EventBridgePostEvents
         <fieldset>
             <label>
                 <input type="radio" name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[send_mode]" value="sync" <?php checked($current, 'sync'); ?>>
-                <?php esc_html_e('同期送信', 'eventbridge-post-events'); ?>
+                <?php esc_html_e('Synchronous', 'eventbridge-post-events'); ?>
             </label>
-            <p class="description"><?php esc_html_e('投稿の保存時に即座にEventBridgeへ送信します。送信完了まで画面がブロックされます。', 'eventbridge-post-events'); ?></p>
+            <p class="description"><?php esc_html_e('Send to EventBridge while the post is saved. The screen waits until the request finishes.', 'eventbridge-post-events'); ?></p>
             <br>
 
             <label>
                 <input type="radio" name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[send_mode]" value="async" <?php checked($current, 'async'); ?>>
-                <?php esc_html_e('非同期送信（推奨）', 'eventbridge-post-events'); ?>
+                <?php esc_html_e('Asynchronous (recommended)', 'eventbridge-post-events'); ?>
             </label>
-            <p class="description"><?php esc_html_e('wp-cronを使用してバックグラウンドで送信します。UIをブロックしません。wp-cron が動くまで送信されません。DISABLE_WP_CRON のときはサーバーの cron から wp-cron.php を呼んでください。', 'eventbridge-post-events'); ?></p>
+            <p class="description"><?php esc_html_e('Send in the background with wp-cron. The editor is not blocked. Events wait until wp-cron runs. When DISABLE_WP_CRON is set, call wp-cron.php from a server cron job.', 'eventbridge-post-events'); ?></p>
         </fieldset>
         <?php
     }
@@ -755,13 +681,13 @@ class EventBridgePostEvents
         $available_post_types = $this->get_available_post_types();
 
         if (empty($available_post_types)) {
-            echo '<p>' . esc_html__('利用可能な投稿タイプがありません。', 'eventbridge-post-events') . '</p>';
+            echo '<p>' . esc_html__('No post types are available.', 'eventbridge-post-events') . '</p>';
             return;
         }
         ?>
         <fieldset>
             <p class="description eventbridge-post-types-description">
-                <?php esc_html_e('EventBridgeにイベントを送信する投稿タイプを選択してください。', 'eventbridge-post-events'); ?>
+                <?php esc_html_e('Choose which post types send events to EventBridge.', 'eventbridge-post-events'); ?>
             </p>
             <?php foreach ($available_post_types as $post_type => $label) : ?>
                 <label class="eventbridge-post-type-label">
@@ -774,7 +700,7 @@ class EventBridgePostEvents
                 </label>
             <?php endforeach; ?>
             <p class="description eventbridge-post-types-note">
-                <?php esc_html_e('※ 少なくとも1つの投稿タイプを選択してください。未選択の場合は「投稿」がデフォルトで選択されます。', 'eventbridge-post-events'); ?>
+                <?php esc_html_e('Select at least one post type. If none are selected, Posts is used.', 'eventbridge-post-events'); ?>
             </p>
         </fieldset>
         <?php
@@ -1211,7 +1137,7 @@ class EventBridgePostEvents
             $failure_details = get_option(self::OPTION_FAILURE_DETAILS, array('last_failure_time' => null, 'messages' => array()));
 
             // Use effective region (respects aws_region_override setting)
-            $effective_region = $this->get_effective_region();
+            $effective_region = ($this->send_enabled && $this->region_source !== 'fallback') ? $this->region : '';
             ?>
 
             <!-- Diagnostics & Status Section -->
@@ -1230,7 +1156,7 @@ class EventBridgePostEvents
                         <th><?php esc_html_e('Event Bus Name', 'eventbridge-post-events'); ?></th>
                         <td>
                             <code><?php echo esc_html($this->get_setting('event_bus_name')); ?></code>
-                            <?php if (defined('EVENT_BUS_NAME')): ?>
+                            <?php if ($this->locked_constant_value('EVENT_BUS_NAME') !== null): ?>
                                 <span style="color:#d63638;"> (<?php esc_html_e('constant override', 'eventbridge-post-events'); ?>)</span>
                             <?php endif; ?>
                         </td>
@@ -1239,7 +1165,7 @@ class EventBridgePostEvents
                         <th><?php esc_html_e('Event Source Name', 'eventbridge-post-events'); ?></th>
                         <td>
                             <code><?php echo esc_html($this->get_setting('event_source_name')); ?></code>
-                            <?php if (defined('EVENT_SOURCE_NAME')): ?>
+                            <?php if ($this->locked_constant_value('EVENT_SOURCE_NAME') !== null): ?>
                                 <span style="color:#d63638;"> (<?php esc_html_e('constant override', 'eventbridge-post-events'); ?>)</span>
                             <?php endif; ?>
                         </td>
@@ -1257,12 +1183,12 @@ class EventBridgePostEvents
                         <td><strong style="color:<?php echo $metrics['failed_events'] > 0 ? 'red' : 'inherit'; ?>;"><?php echo esc_html($metrics['failed_events']); ?></strong></td>
                     </tr>
                     <tr>
-                        <th style="padding-left:20px;"><?php esc_html_e('└ 一時的な失敗', 'eventbridge-post-events'); ?></th>
-                        <td><strong style="color:orange;"><?php echo esc_html(isset($metrics['transient_failures']) ? $metrics['transient_failures'] : 0); ?></strong> <span class="description">(リトライ可能)</span></td>
+                        <th style="padding-left:20px;"><?php esc_html_e('Transient failures', 'eventbridge-post-events'); ?></th>
+                        <td><strong style="color:orange;"><?php echo esc_html(isset($metrics['transient_failures']) ? $metrics['transient_failures'] : 0); ?></strong> <span class="description"><?php esc_html_e('(can retry)', 'eventbridge-post-events'); ?></span></td>
                     </tr>
                     <tr>
-                        <th style="padding-left:20px;"><?php esc_html_e('└ 恒久的な失敗', 'eventbridge-post-events'); ?></th>
-                        <td><strong style="color:red;"><?php echo esc_html(isset($metrics['permanent_failures']) ? $metrics['permanent_failures'] : 0); ?></strong> <span class="description">(設定要確認)</span></td>
+                        <th style="padding-left:20px;"><?php esc_html_e('Permanent failures', 'eventbridge-post-events'); ?></th>
+                        <td><strong style="color:red;"><?php echo esc_html(isset($metrics['permanent_failures']) ? $metrics['permanent_failures'] : 0); ?></strong> <span class="description"><?php esc_html_e('(check configuration)', 'eventbridge-post-events'); ?></span></td>
                     </tr>
                     <?php if (!empty($failure_details['last_failure_time'])): ?>
                     <tr>
@@ -1443,10 +1369,6 @@ class EventBridgePostEvents
         }
     }
 
-    private function should_try_imds()
-    {
-        return eventbridge_should_try_imds();
-    }
 
     /**
      * イベントエンベロープを作成する
@@ -1589,7 +1511,8 @@ class EventBridgePostEvents
         $post_type = !empty($post->post_type) ? $post->post_type : 'post';
         $post_title = !empty($post->post_title) ? $post->post_title : '';
         $post_excerpt = !empty($post->post_excerpt) ? $post->post_excerpt : '';
-        $api_url = $this->rest_api_url_for_post($post);
+
+        $api_url = $this->rest_api_url_for_post($post, $post_type);
 
         $event_data = array(
             'id' => (string)$post->ID,
@@ -1604,9 +1527,20 @@ class EventBridgePostEvents
         );
 
         $event_payload = $this->prepare_event_payload($event_data, $post->ID);
-        if (!$this->dispatch_prepared_event($post, $event_name, $event_payload, $post_type)) {
-            return;
-        }
+
+        // Log event dispatch
+        $this->log_info('Post event prepared for dispatch', array(
+            'post_id' => $post->ID,
+            'event_type' => $event_name,
+            'post_type' => $post_type,
+            'status_transition' => $old_status . ' -> ' . $new_status
+        ));
+
+        $this->dispatch_event($this->get_setting('event_source_name'), $event_name, $event_payload, array(
+            'post_id' => $post->ID,
+            'new_status' => $new_status,
+            'old_status' => $old_status,
+        ));
     }
 
     /**
@@ -1635,37 +1569,17 @@ class EventBridgePostEvents
         );
 
         $event_payload = $this->prepare_event_payload($event_data, $post_id, true);
-        $this->dispatch_prepared_event($post, $event_name, $event_payload, $post->post_type);
-    }
 
-    /**
-     * Apply the public filters and dispatch when the event should be sent.
-     *
-     * @param object $post          Post the event is about.
-     * @param string  $event_name    Detail type.
-     * @param array   $event_payload Envelope.
-     * @param string  $post_type     Post type stored on the event.
-     * @return bool Whether the event was dispatched.
-     */
-    private function dispatch_prepared_event($post, $event_name, $event_payload, $post_type)
-    {
-        if (!apply_filters('eventbridge_should_send', true, $event_name, $post)) {
-            return false;
-        }
-
-        $filtered = apply_filters('eventbridge_event_payload', $event_payload, $event_name, $post);
-        if (!is_array($filtered)) {
-            $filtered = $event_payload;
-        }
-
-        $this->log_info('Post event prepared for dispatch', array(
-            'post_id' => $post->ID,
+        // Log delete event
+        $this->log_info('Delete event prepared for dispatch', array(
+            'post_id' => $post_id,
             'event_type' => $event_name,
-            'post_type' => $post_type,
+            'post_type' => $post->post_type
         ));
 
-        $this->dispatch_event($this->get_setting('event_source_name'), $event_name, $filtered);
-        return true;
+        $this->dispatch_event($this->get_setting('event_source_name'), $event_name, $event_payload, array(
+            'post_id' => $post_id,
+        ));
     }
 
     /**
@@ -1687,13 +1601,21 @@ class EventBridgePostEvents
         return in_array($post_type, $enabled_post_types, true);
     }
 
-    private function rest_api_url_for_post($post)
+    /**
+     * REST API URL for a post, using the post type's rest_namespace and rest_base.
+     * Empty when the post type is not in the REST API.
+     *
+     * @param WP_Post $post
+     * @param string  $post_type
+     * @return string
+     */
+    private function rest_api_url_for_post($post, $post_type)
     {
-        $post_type_obj = get_post_type_object($post->post_type);
+        $post_type_obj = get_post_type_object($post_type);
         if (empty($post_type_obj) || empty($post_type_obj->show_in_rest)) {
             return '';
         }
-        $rest_base = !empty($post_type_obj->rest_base) ? $post_type_obj->rest_base : $post->post_type;
+        $rest_base = !empty($post_type_obj->rest_base) ? $post_type_obj->rest_base : $post_type;
         $namespace = !empty($post_type_obj->rest_namespace) ? $post_type_obj->rest_namespace : 'wp/v2';
         return get_rest_url(null, $namespace . '/' . $rest_base . '/' . $post->ID);
     }
@@ -1705,27 +1627,100 @@ class EventBridgePostEvents
      * @param string $event_name イベント名
      * @param array $event_payload イベントペイロード
      */
-    private function dispatch_event($source, $event_name, $event_payload)
+    private function dispatch_event($source, $event_name, $event_payload, $context = array())
     {
-        $send_mode = $this->get_setting('send_mode');
+        if (!$this->send_enabled) {
+            $this->log_info('Skipped event because no AWS region is configured', array(
+                'event_name' => $event_name,
+                'region_source' => $this->region_source,
+            ));
+            return null;
+        }
 
-        // Log dispatch mode
+        $event = $this->filter_event($source, $event_name, $event_payload, $context);
+        if ($event === null) {
+            return null;
+        }
+
+        $send_mode = $this->get_setting('send_mode');
         $this->log_debug('Dispatching event', array(
-            'event_name' => $event_name,
-            'send_mode' => $send_mode
+            'event_name' => $event['detail_type'],
+            'send_mode' => $send_mode,
         ));
 
         if ($send_mode === 'sync') {
-            $this->do_send_event($source, $event_name, $event_payload);
-            return;
+            return $this->do_send_event($event['source'], $event['detail_type'], $event['detail'], $event['event_bus_name']);
         }
 
-        $scheduled = wp_schedule_single_event(time(), 'eventbridge_async_send_event', array($source, $event_name, $event_payload));
+        $scheduled_post_id = isset($context['post_id']) ? (string) $context['post_id'] : '';
+        $scheduled = wp_schedule_single_event(time(), 'eventbridge_async_send_event', array(
+            $event['source'],
+            $event['detail_type'],
+            $event['detail'],
+            $event['event_bus_name'],
+            $this->region,
+            $scheduled_post_id,
+        ));
         if ($scheduled === false || is_wp_error($scheduled)) {
             $this->log_error('Failed to schedule async EventBridge event', array(
-                'event_name' => $event_name,
+                'event_name' => $event['detail_type'],
+                'post_id' => $scheduled_post_id,
             ));
+            return null;
         }
+        if (function_exists('spawn_cron') && eventbridge_should_spawn_cron()) {
+            spawn_cron();
+        }
+        return null;
+    }
+
+    /**
+     * @param string $source
+     * @param string $detail_type
+     * @param array  $detail
+     * @param array  $context
+     * @return array|null
+     */
+    private function filter_event($source, $detail_type, $detail, $context)
+    {
+        $event = array(
+            'detail_type' => $detail_type,
+            'detail' => $detail,
+            'source' => $source,
+            'event_bus_name' => $this->get_setting('event_bus_name'),
+            'post_id' => isset($context['post_id']) ? $context['post_id'] : null,
+            'new_status' => isset($context['new_status']) ? $context['new_status'] : null,
+            'old_status' => isset($context['old_status']) ? $context['old_status'] : null,
+        );
+
+        $filtered = apply_filters('eventbridge_event', $event);
+        if ($filtered === null) {
+            return null;
+        }
+        if (!is_array($filtered)
+            || !isset($filtered['detail_type'], $filtered['detail'], $filtered['source'], $filtered['event_bus_name'])
+            || !is_string($filtered['detail_type']) || $filtered['detail_type'] === ''
+            || !$this->is_json_object($filtered['detail'])
+            || !is_string($filtered['source']) || $filtered['source'] === ''
+            || !is_string($filtered['event_bus_name']) || $filtered['event_bus_name'] === '') {
+            $this->log_error('eventbridge_event filter returned an invalid event', array(
+                'detail_type' => $detail_type,
+            ));
+            return null;
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * EventBridge Detail must encode as a JSON object.
+     *
+     * @param mixed $value
+     * @return bool
+     */
+    private function is_json_object($value)
+    {
+        return is_array($value) && $value !== array() && !array_is_list($value);
     }
 
     /**
@@ -1736,24 +1731,36 @@ class EventBridgePostEvents
      * @param array $detail イベント詳細データ
      * @return array 送信結果（success, error, response）
      */
-    private function do_send_event($source, $detailType, $detail)
+    private function do_send_event($source, $detailType, $detail, $event_bus_name = null, $region = null)
     {
-        // Log before API call
+        if ($event_bus_name === null || $event_bus_name === '') {
+            $event_bus_name = $this->get_setting('event_bus_name');
+        }
+
         $this->log_debug('Sending event to EventBridge API', array(
             'source' => $source,
-            'detail_type' => $detailType
+            'detail_type' => $detailType,
         ));
 
-        $result = $this->get_client()->sendEvent($source, $detailType, $detail);
+        $client = $this->get_client($event_bus_name, $region);
+        if ($client === null) {
+            $result = array(
+                'success' => false,
+                'error' => 'EventBridge region is not configured',
+                'response' => null,
+                'is_transient' => false,
+            );
+        } else {
+            $result = $client->sendEvent($source, $detailType, $detail);
+        }
         $this->track_event_result($result);
 
         if ($result['success']) {
-            // Log successful send
             $this->log_info('Event sent successfully to EventBridge', array(
-                'detail_type' => $detailType
+                'detail_type' => $detailType,
             ));
+            do_action('eventbridge_send_succeeded', $source, $detailType, $detail, $result);
         } else {
-            // Log failure with details
             $error_message = isset($result['error']) ? $result['error'] : 'Unknown error';
             $is_transient = isset($result['is_transient']) ? $result['is_transient'] : false;
             $http_code = isset($result['response']['http_code']) ? $result['response']['http_code'] : 'N/A';
@@ -1762,7 +1769,7 @@ class EventBridgePostEvents
                 'detail_type' => $detailType,
                 'error' => $error_message,
                 'http_code' => $http_code,
-                'is_transient' => $is_transient ? 'yes' : 'no'
+                'is_transient' => $is_transient ? 'yes' : 'no',
             ));
 
             do_action('eventbridge_send_failed', $source, $detailType, $detail, $result);
@@ -1779,40 +1786,27 @@ class EventBridgePostEvents
      * @param array $detail イベント詳細データ
      * @return array 送信結果（success, error, response）
      */
-    public function async_send_event($source, $detailType, $detail)
+    public function async_send_event($source, $detailType, $detail, $event_bus_name = null, $scheduled_region = null, $scheduled_post_id = null)
     {
-        return $this->do_send_event($source, $detailType, $detail);
-    }
-
-    /**
-     * EventBridge送信失敗時のハンドラー
-     *
-     * @param string $source イベントソース
-     * @param string $detailType イベント詳細タイプ
-     * @param mixed $detail イベント詳細データ
-     * @param mixed $result Send result. Listeners read error and is_transient from it.
-     */
-    public function handle_send_failure($source, $detailType, $detail, $result = null)
-    {
-        $postId = null;
-        if (is_array($detail) && isset($detail['data']['id'])) {
-            $postId = $detail['data']['id'];
-        } elseif (is_array($detail) && isset($detail['id'])) {
-            $postId = $detail['id'];
+        if (is_string($scheduled_region) && $scheduled_region !== '') {
+            if (!eventbridge_is_valid_region($scheduled_region)) {
+                $result = array(
+                    'success' => false,
+                    'error' => 'Scheduled region is invalid',
+                    'response' => null,
+                    'is_transient' => false,
+                );
+                $this->track_event_result($result);
+                $this->log_error('Skipped scheduled event because its region is invalid', array(
+                    'scheduled_region' => $scheduled_region,
+                    'post_id' => $scheduled_post_id,
+                ));
+                do_action('eventbridge_send_failed', $source, $detailType, $detail, $result);
+                return $result;
+            }
+            return $this->do_send_event($source, $detailType, $detail, $event_bus_name, $scheduled_region);
         }
-        $error = '';
-        if (is_array($result) && isset($result['error']) && is_string($result['error'])) {
-            $error = $result['error'];
-        }
-        if ($postId) {
-            error_log(sprintf(
-                '[EventBridge] Failed to send event after all retries: DetailType=%s, PostID=%s, Source=%s, Error=%s',
-                $detailType,
-                $postId,
-                $source,
-                $error
-            ));
-        }
+        return $this->do_send_event($source, $detailType, $detail, $event_bus_name);
     }
 
     /**
@@ -1825,33 +1819,40 @@ class EventBridgePostEvents
             return;
         }
 
+        // Only show on admin pages
+        if (!is_admin()) {
+            return;
+        }
+
         $messages = array();
 
-        // Notice for environment variable credentials
         if ($this->credential_source === 'environment') {
             $messages[] = sprintf(
                 '<strong>%s</strong> %s',
-                esc_html__('認証情報ソース:', 'eventbridge-post-events'),
-                esc_html__('環境変数 (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)', 'eventbridge-post-events')
+                esc_html__('Credential source:', 'eventbridge-post-events'),
+                esc_html__('environment variables (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)', 'eventbridge-post-events')
             );
         }
 
-        // Notice for region fallback
-        if ($this->region_source === 'fallback') {
-            $messages[] = sprintf(
-                '<strong>%s</strong> %s',
-                esc_html__('リージョン検出警告:', 'eventbridge-post-events'),
-                sprintf(
-                    esc_html__('EVENT_BRIDGE_REGION定数とEC2メタデータからリージョンを検出できませんでした。デフォルトの「%s」を使用します。', 'eventbridge-post-events'),
-                    esc_html($this->region)
-                )
-            );
+        $stored_warnings = get_option('eventbridge_activation_warnings', array());
+        if ($this->region_source !== 'fallback') {
+            if (!empty($stored_warnings)) {
+                delete_option('eventbridge_activation_warnings');
+            }
+        } elseif (is_array($stored_warnings) && $stored_warnings !== array()) {
+            foreach ($stored_warnings as $warning) {
+                if (is_string($warning) && $warning !== '') {
+                    $messages[] = esc_html($warning);
+                }
+            }
+        } else {
+            $messages[] = esc_html__('No AWS region is configured. Events are not sent until EVENT_BRIDGE_REGION, the region override, or instance metadata provides one.', 'eventbridge-post-events');
         }
 
         if (!empty($messages)) {
             ?>
             <div class="notice notice-info">
-                <p><strong><?php esc_html_e('EventBridge Post Events 設定情報', 'eventbridge-post-events'); ?></strong></p>
+                <p><strong><?php esc_html_e('EventBridge Post Events', 'eventbridge-post-events'); ?></strong></p>
                 <ul style="list-style: disc; margin-left: 20px;">
                     <?php foreach ($messages as $message): ?>
                         <li><?php echo wp_kses_post($message); ?></li>
@@ -1872,9 +1873,11 @@ class EventBridgePostEvents
             return;
         }
 
-        // Check if notice was dismissed
-        if (get_transient(self::TRANSIENT_NOTICE_DISMISSED)) {
-            return;
+        $dismissed = get_transient(self::TRANSIENT_NOTICE_DISMISSED);
+        if ($dismissed !== false) {
+            if (!is_numeric($dismissed) || (int) $this->failed_events <= (int) $dismissed) {
+                return;
+            }
         }
 
         // Check if failure count exceeds threshold
@@ -1924,13 +1927,19 @@ class EventBridgePostEvents
             </p>
             <ol>
                 <li><?php esc_html_e('Check your AWS EventBridge credentials (AWS_EVENTBRIDGE_ACCESS_KEY_ID and AWS_EVENTBRIDGE_SECRET_ACCESS_KEY)', 'eventbridge-post-events'); ?></li>
-                <li><?php printf(esc_html__('Verify EventBridge event bus "%1$s" exists in region "%2$s"', 'eventbridge-post-events'), esc_html($this->get_setting('event_bus_name')), esc_html($this->get_effective_region())); ?></li>
+                <li><?php printf(esc_html__('Verify EventBridge event bus "%s" exists in region "%s"', 'eventbridge-post-events'), esc_html($this->get_setting('event_bus_name')), esc_html($this->region)); ?></li>
                 <li>
                     <?php
-                    printf(
-                        esc_html__('Check the plugin log at %s', 'eventbridge-post-events'),
-                        '<code>' . esc_html($this->get_log_file_path()) . '</code>'
-                    );
+                    // Check for known error log plugins before displaying link
+                    if (defined('WP_DEBUG_LOG') && WP_DEBUG_LOG) {
+                        $log_path = defined('WP_DEBUG_LOG') && is_string(WP_DEBUG_LOG) ? WP_DEBUG_LOG : WP_CONTENT_DIR . '/debug.log';
+                        printf(
+                            esc_html__('Check error logs at %s or enable WP_DEBUG_LOG in wp-config.php', 'eventbridge-post-events'),
+                            '<code>' . esc_html($log_path) . '</code>'
+                        );
+                    } else {
+                        esc_html_e('Enable WP_DEBUG_LOG in wp-config.php and check wp-content/debug.log for error details', 'eventbridge-post-events');
+                    }
                     ?>
                 </li>
                 <li><?php esc_html_e('Ensure IAM permissions include "events:PutEvents" for the event bus', 'eventbridge-post-events'); ?></li>
@@ -1967,9 +1976,9 @@ class EventBridgePostEvents
             return;
         }
 
-        // Set transient to dismiss notice for 24 hours
-        set_transient(self::TRANSIENT_NOTICE_DISMISSED, true, 24 * HOUR_IN_SECONDS);
+        set_transient(self::TRANSIENT_NOTICE_DISMISSED, (int) $this->failed_events, 24 * HOUR_IN_SECONDS);
 
+        // Safely redirect to remove query parameters
         wp_safe_redirect(remove_query_arg(array('eventbridge_dismiss_notice', 'eventbridge_nonce')));
         exit;
     }
@@ -1981,12 +1990,11 @@ class EventBridgePostEvents
     {
         $this->verify_admin_post_request('eventbridge_test_connection', 'eventbridge_test_nonce');
 
-        // Check if credentials and region are available (constructor may have bailed early)
-        if (empty($this->access_key) || empty($this->secret_key) || empty($this->region)) {
+        if (empty($this->access_key) || empty($this->secret_key) || !$this->send_enabled) {
             add_settings_error(
                 'eventbridge_test',
                 'test_error_no_credentials',
-                __('Cannot test connection: AWS credentials or region not configured. Please check your wp-config.php or EC2 instance role settings.', 'eventbridge-post-events'),
+                __('Cannot test connection: AWS credentials or region are not configured.', 'eventbridge-post-events'),
                 'error'
             );
             set_transient('eventbridge_test_result', get_settings_errors('eventbridge_test'), 30);
@@ -1994,30 +2002,43 @@ class EventBridgePostEvents
             exit;
         }
 
-        // Send test event
         $test_event_data = array(
             'test' => true,
             'timestamp' => current_time('c'),
-            'message' => 'EventBridge connection test'
+            'message' => 'EventBridge connection test',
         );
 
-        // Always use envelope format for test event
         $test_event_payload = $this->create_event_envelope($test_event_data, wp_generate_uuid4());
+        $event = $this->filter_event($this->get_setting('event_source_name'), 'connection.test', $test_event_payload, array());
+        if ($event === null) {
+            $result = array(
+                'success' => false,
+                'error' => 'eventbridge_event filter skipped the test event',
+                'response' => null,
+                'is_transient' => false,
+            );
+        } else {
+            $result = $this->do_send_event($event['source'], $event['detail_type'], $event['detail'], $event['event_bus_name']);
+        }
 
-        $result = $this->get_client()->sendEvent(
-            $this->get_setting('event_source_name'),
-            'connection.test',
-            $test_event_payload
-        );
-
-        // Redirect with result
         $redirect_args = array();
         if ($result['success']) {
+            $event_id = '';
+            if (isset($result['response']['Entries'][0]['EventId'])) {
+                $event_id = (string) $result['response']['Entries'][0]['EventId'];
+            }
             $redirect_args['eventbridge_test'] = 'success';
             add_settings_error(
                 'eventbridge_test',
                 'test_success',
-                __('Test event sent successfully! Check your EventBridge console to verify receipt.', 'eventbridge-post-events'),
+                sprintf(
+                    /* translators: 1: event bus, 2: region, 3: source, 4: EventId */
+                    __('Test event sent. Bus: %1$s. Region: %2$s. Source: %3$s. EventId: %4$s.', 'eventbridge-post-events'),
+                    $event['event_bus_name'],
+                    $this->region,
+                    $event['source'],
+                    $event_id !== '' ? $event_id : '-'
+                ),
                 'success'
             );
         } else {
@@ -2049,6 +2070,7 @@ class EventBridgePostEvents
         $this->transient_failures = 0;
         $this->permanent_failures = 0;
         $this->save_metrics();
+        delete_transient(self::TRANSIENT_NOTICE_DISMISSED);
 
         // Clear failure details
         delete_option(self::OPTION_FAILURE_DETAILS);

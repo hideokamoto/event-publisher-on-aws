@@ -382,14 +382,14 @@ class PostStatusTransitionTest extends WP_UnitTestCase
         $this->assertSame(['post.scheduled'], $this->scheduled_detail_types());
     }
 
-    public function test_should_send_filter_skips_the_event()
+    public function test_event_filter_returning_null_skips_the_event()
     {
-        add_filter('eventbridge_should_send', '__return_false');
+        add_filter('eventbridge_event', '__return_null');
         $this->factory()->post->create([
             'post_title' => 'Skipped Post',
             'post_status' => 'publish',
         ]);
-        remove_filter('eventbridge_should_send', '__return_false');
+        remove_filter('eventbridge_event', '__return_null');
 
         $this->assertSame([], $this->scheduled_detail_types());
     }

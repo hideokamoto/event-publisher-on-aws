@@ -7,23 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A saved region override or a valid `EVENT_BRIDGE_REGION` is used before IMDS, so a configured region does not wait on the metadata service. When no region can be resolved, events are not sent to `us-east-1`.
+- China regions sign and send to `amazonaws.com.cn`. GovCloud stays on `amazonaws.com`.
+- A `detail.data` value that is an object no longer warns while the log line looks up the post id, so the send continues.
+- Container credentials are reused only for the same relative URI. A key that expires within five minutes is used for that request and is not cached. An expired key is not used.
+- `spawn_cron()` is not called when `DISABLE_WP_CRON` or `ALTERNATE_WP_CRON` is set. The event stays on the WordPress cron queue. A queued event is sent to the region it was scheduled with, including after that setting changes.
+- Identity-document failures and instance-role credential failures no longer share one five-minute cache, so a failed identity lookup does not hide working role credentials.
+- An invalid bus name, source, or region override keeps the stored value. An empty constant no longer locks the settings field.
+- Dismissing the failure notice no longer zeros `failed_events` by itself, and a later failure can show the notice again before the 24 hour dismissal expires.
+- Size-limit and JSON encode logs read `data.id` from the envelope.
+- Activation accepts the same credential sources as a normal request, including environment variables. The activation warning is shown in the admin notice.
+
 ### Added
 
-- `eventbridge_should_send` filter. Return false to skip one event. Arguments are the default `true`, the detail type, and the post.
-- `eventbridge_event_payload` filter. Receives the envelope, the detail type, and the post. Return an array to replace the envelope.
+- `eventbridge_credentials` filter. Return an array with `access_key_id` and `secret_access_key`, and optional `session_token`, to supply keys. Return null to use the built-in chain. Add it from a must-use plugin.
+- `AWS_EVENTBRIDGE_SESSION_TOKEN` for constant credentials, and `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` for the ECS credential endpoint on `169.254.170.2`.
+- `eventbridge_event` filter. It receives `detail_type`, `detail`, `source`, `event_bus_name`, `post_id`, `new_status`, and `old_status`. Return null to skip that event.
+- `eventbridge_send_succeeded`. `eventbridge_send_failed` now receives the result array as its fourth argument.
+- The connection test reports the bus, region, source, and EventId. Asynchronous sends call `spawn_cron()`.
+- Bus ARN validation accepts the `aws-us-gov` and `aws-cn` partitions.
+- Uninstall deletes IMDS and container credential transients, the debug log directory, and, on multisite, each site's plugin data.
 - `eventbridge_enabled_post_types` filter. Receives the saved post type list and the post type being checked. A non-public type can be allowed here. The settings screen still only saves public types.
-- `eventbridge_send_failed` now passes the send result as a fourth argument (`error`, `is_transient`, `response`).
-- `AWS_EVENTBRIDGE_SESSION_TOKEN` for temporary credentials defined in `wp-config.php`.
-- Activation accepts `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the same environment variables the plugin uses on each request.
 
 ### Changed
 
-- A saved AWS region, or a valid `EVENT_BRIDGE_REGION` constant, skips IMDS. An invalid constant is ignored instead of crashing the first send. The failure notice shows that region.
-- Dismissing the failure notice hides it for 24 hours and leaves the failure count in place.
+- The settings screen labels are English source strings.
+- `event_format` is no longer stored. Payloads stay in the envelope shape.
 - Async scheduling logs an error when `wp_schedule_single_event` does not accept the event. The setting text says delivery waits for wp-cron.
 - `api_url` uses the post type's `rest_namespace` and `rest_base`. It is empty when the type is not in the REST API.
 - HTTP 400 responses whose `__type` contains `ThrottlingException` are retried. Other HTTP 400 responses are still sent once.
-- Uninstall deletes cached IMDS credentials and uses `wp_unschedule_hook` for events still waiting on cron.
+- Uninstall uses `wp_unschedule_hook` for events still waiting on cron.
 - The envelope example below matches the fields the plugin sends. `data` does not include `content`.
 
 ### Fixed
@@ -45,7 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- On hosts that are not on EC2, the first request of each IMDS failure cache period (5 minutes) in any context now waits up to the IMDS timeout (2 seconds) when credentials or the region must be resolved from IMDS. This includes hosts with static credentials but without the `EVENT_BRIDGE_REGION` constant (the `aws_region_override` setting does not skip region detection), because region detection also queries IMDS. Define `EVENT_BRIDGE_REGION` or return `false` from the `eventbridge_should_try_imds` filter to avoid the wait. Previously this happened only in admin and wp-cron requests.
+- On hosts that are not on EC2, the first request of each IMDS failure cache period (5 minutes) waits on IMDS when credentials or the region must still be resolved from IMDS. The 2 second timeout applies to each HTTP call, so a token request followed by a role lookup can wait longer than 2 seconds. A valid `EVENT_BRIDGE_REGION` constant or a saved region override skips only the region lookup. Credential lookup still uses IMDS when no other credentials are configured. Define credentials and a region, or return `false` from `eventbridge_should_try_imds`, to avoid the wait.
 
 ## [2.0.0] - 2026-01-23
 

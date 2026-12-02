@@ -43,7 +43,7 @@ class CredentialResolutionTest extends TestCase
     {
         putenv('AWS_ACCESS_KEY_ID=test-from-getenv');
 
-        $value = eventbridge_env_var('AWS_ACCESS_KEY_ID');
+        $value = eventbridge_get_env_var('AWS_ACCESS_KEY_ID');
 
         $this->assertSame('test-from-getenv', $value);
     }
@@ -53,9 +53,15 @@ class CredentialResolutionTest extends TestCase
         putenv('AWS_ACCESS_KEY_ID');
         $_SERVER['AWS_ACCESS_KEY_ID'] = 'test-from-server';
 
-        $value = eventbridge_env_var('AWS_ACCESS_KEY_ID');
+        $value = eventbridge_get_env_var('AWS_ACCESS_KEY_ID');
 
         $this->assertSame('test-from-server', $value);
+    }
+
+    public function test_phpunit_env_credentials_are_available(): void
+    {
+        $this->assertNotEmpty(getenv('AWS_EVENTBRIDGE_ACCESS_KEY_ID'));
+        $this->assertNotEmpty(getenv('AWS_EVENTBRIDGE_SECRET_ACCESS_KEY'));
     }
 
     public function test_environment_credentials_include_session_token(): void

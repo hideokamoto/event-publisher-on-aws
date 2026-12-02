@@ -82,7 +82,8 @@ class EventBridgePutEvents
         $this->secretAccessKey = $secretAccessKey;
         $this->sessionToken = $sessionToken;
         $this->region = $region;
-        $this->endpoint = 'events.' . $region . '.amazonaws.com';
+        $suffix = (strpos($region, 'cn-') === 0) ? 'amazonaws.com.cn' : 'amazonaws.com';
+        $this->endpoint = 'events.' . $region . '.' . $suffix;
         $this->serviceName = 'events';
         $this->eventBusName = $eventBusName;
         $this->logger = $logger;
@@ -121,7 +122,7 @@ class EventBridgePutEvents
         $max_payload_size = 256 * 1024; // 256KB in bytes
 
         if ($payload_size > $max_payload_size) {
-            $postId = $this->detailPostId($detail);
+            $postId = $this->post_id_from_detail($detail);
             $detail_size = strlen(wp_json_encode($detail));
             $errorMsg = sprintf(
                 'EventBridge envelope exceeds 256KB limit: PostID=%s, EnvelopeSize=%d bytes, DetailSize=%d bytes, DetailType=%s',
@@ -196,7 +197,7 @@ class EventBridgePutEvents
         // Check if verbose logging is enabled (DRY principle)
         $verboseLogging = defined('WP_DEBUG') && WP_DEBUG && defined('WP_DEBUG_LOG') && WP_DEBUG_LOG;
 
-        $postId = $this->detailPostId($detail);
+        $postId = $this->post_id_from_detail($detail);
 
         // Retry loop with exponential backoff
         for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
@@ -273,6 +274,7 @@ class EventBridgePutEvents
                         ));
                     }
 
+                    // Determine if error is retryable (simplified logic)
                     $isRetryable = ($statusCode >= 500 && $statusCode < 600) || $statusCode === 429;
                     $lastWasThrottle = false;
                     if ($statusCode === 400 && $this->isThrottlingExceptionBody($responseBody)) {
@@ -468,7 +470,7 @@ class EventBridgePutEvents
     {
         $json = wp_json_encode($data);
         if ($json === false) {
-            $postId = $this->detailPostId($detail);
+            $postId = $this->post_id_from_detail($detail);
             $errorMsg = sprintf(
                 'Failed to JSON encode %s for DetailType=%s, PostID=%s',
                 $context,
@@ -517,24 +519,55 @@ class EventBridgePutEvents
         return !$foundFailedEntry;
     }
 
+    /**
+     * @param array $detail
+     * @return string
+     */
+    private function post_id_from_detail($detail)
+    {
+        $from_data = $this->scalar_detail_id(isset($detail['data']) ? $detail['data'] : null);
+        if ($from_data !== null) {
+            return $from_data;
+        }
+        $from_top = $this->scalar_detail_id($detail);
+        if ($from_top !== null) {
+            return $from_top;
+        }
+        return 'N/A';
+    }
+
+    /**
+     * @param mixed $record
+     * @return string|null
+     */
+    private function scalar_detail_id($record)
+    {
+        if (is_object($record)) {
+            $record = get_object_vars($record);
+        }
+        if (!is_array($record) || !array_key_exists('id', $record)) {
+            return null;
+        }
+        $id = $record['id'];
+        if (is_array($id) || is_object($id) || $id === '') {
+            return null;
+        }
+        return (string) $id;
+    }
+
+    /**
+     * Whether an HTTP 400 body is an EventBridge ThrottlingException.
+     *
+     * @param string $responseBody
+     * @return bool
+     */
     private function isThrottlingExceptionBody($responseBody)
     {
-        $data = json_decode($responseBody, true);
+        $data = json_decode((string) $responseBody, true);
         if (!is_array($data) || !isset($data['__type']) || !is_string($data['__type'])) {
             return false;
         }
         return strpos($data['__type'], 'ThrottlingException') !== false;
-    }
-
-    private function detailPostId($detail)
-    {
-        if (is_array($detail) && isset($detail['data']['id'])) {
-            return $detail['data']['id'];
-        }
-        if (is_array($detail) && isset($detail['id'])) {
-            return $detail['id'];
-        }
-        return 'N/A';
     }
 
     private function getSignatureKey($dateStamp)

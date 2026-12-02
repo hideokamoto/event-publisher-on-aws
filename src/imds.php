@@ -1,70 +1,13 @@
 <?php
 /**
- * IMDSv2 helpers shared by activation and the plugin runtime.
+ * IMDSv2 and instance-role helpers.
+ *
+ * Identity failures and credential failures use different transients so one
+ * lookup cannot block the other.
  */
 
-const EVENTBRIDGE_IMDS_BASE_URL = 'http://169.254.169.254';
-const EVENTBRIDGE_IMDS_TIMEOUT = 2;
-const EVENTBRIDGE_IMDS_TOKEN_TTL = '21600';
-const EVENTBRIDGE_IMDS_TOKEN_CACHE = 21000;
-const EVENTBRIDGE_IMDS_IDENTITY_CACHE = 3600;
-const EVENTBRIDGE_IMDS_FAILURE_CACHE = 300;
-
-const EVENTBRIDGE_TRANSIENT_IMDS_TOKEN = 'eventbridge_imds_token';
-const EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY = 'eventbridge_imds_identity';
-const EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS = 'eventbridge_imds_credentials';
-const EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED = 'eventbridge_imds_failed';
-const EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED = 'eventbridge_imds_credentials_failed';
-const EVENTBRIDGE_TRANSIENT_CACHED_REGION = 'eventbridge_cached_region';
-const EVENTBRIDGE_TRANSIENT_NOTICE_DISMISSED = 'eventbridge_notice_dismissed';
-
 /**
- * Transient keys uninstall must delete, including cached instance-role secrets.
- *
- * @return string[]
- */
-function eventbridge_uninstall_transient_keys()
-{
-    return array(
-        EVENTBRIDGE_TRANSIENT_NOTICE_DISMISSED,
-        EVENTBRIDGE_TRANSIENT_IMDS_TOKEN,
-        EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY,
-        EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS,
-        EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED,
-        EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED,
-        EVENTBRIDGE_TRANSIENT_CACHED_REGION,
-    );
-}
-
-/**
- * Read an environment variable from getenv(), $_ENV, or $_SERVER.
- *
- * @param string $name Variable name.
- * @return string|false
- */
-function eventbridge_env_var($name)
-{
-    $value = getenv($name);
-    if ($value !== false && $value !== '') {
-        return $value;
-    }
-
-    if (isset($_ENV[$name]) && $_ENV[$name] !== '') {
-        return sanitize_text_field(wp_unslash((string) $_ENV[$name]));
-    }
-
-    if (isset($_SERVER[$name]) && $_SERVER[$name] !== '') {
-        return sanitize_text_field(wp_unslash((string) $_SERVER[$name]));
-    }
-
-    return false;
-}
-
-/**
- * Whether this request may call IMDS.
- *
- * The filter runs when credentials or the region are resolved. Add it from a
- * must-use plugin. A theme functions.php file loads too late for the constructor.
+ * Attach from a must-use plugin. Credentials and region are resolved as the plugin loads.
  *
  * @return bool
  */
@@ -74,68 +17,88 @@ function eventbridge_should_try_imds()
 }
 
 /**
- * IMDSv2 session token.
- *
- * @param bool $use_cache Read and write the token transient.
+ * @param bool $use_cache Cache a successful token for 5h50m.
  * @return string|null
  */
 function eventbridge_get_imds_token($use_cache = true)
 {
+    $cache_key = 'eventbridge_imds_token';
+
     if ($use_cache) {
-        $cached = get_transient(EVENTBRIDGE_TRANSIENT_IMDS_TOKEN);
+        $cached = get_transient($cache_key);
         if (is_string($cached) && $cached !== '') {
             return $cached;
         }
     }
 
-    $response = wp_remote_request(EVENTBRIDGE_IMDS_BASE_URL . '/latest/api/token', array(
+    $token_response = wp_remote_request('http://169.254.169.254/latest/api/token', array(
         'method' => 'PUT',
-        'headers' => array('X-aws-ec2-metadata-token-ttl-seconds' => EVENTBRIDGE_IMDS_TOKEN_TTL),
-        'timeout' => EVENTBRIDGE_IMDS_TIMEOUT,
+        'headers' => array('X-aws-ec2-metadata-token-ttl-seconds' => '21600'),
+        'timeout' => 2,
     ));
 
-    if (is_wp_error($response)) {
-        error_log(sprintf('[EventBridge] IMDSv2 token retrieval failed: %s', $response->get_error_message()));
+    if (is_wp_error($token_response) || wp_remote_retrieve_response_code($token_response) !== 200) {
         return null;
     }
 
-    $status = (int) wp_remote_retrieve_response_code($response);
-    if ($status !== 200) {
-        error_log(sprintf('[EventBridge] IMDSv2 token retrieval returned HTTP %d', $status));
-        return null;
-    }
-
-    $token = wp_remote_retrieve_body($response);
+    $token = wp_remote_retrieve_body($token_response);
     if (!is_string($token) || $token === '') {
-        error_log('[EventBridge] IMDSv2 token is empty');
         return null;
     }
 
     if ($use_cache) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_TOKEN, $token, EVENTBRIDGE_IMDS_TOKEN_CACHE);
+        set_transient($cache_key, $token, 21000);
     }
 
     return $token;
 }
 
 /**
- * Instance identity document.
+ * One GET with the IMDSv2 token. A 401 drops the cached token and retries once.
  *
- * Identity failures use their own transient so a credential failure cannot
- * suppress region detection, and the reverse.
- *
- * @param bool $use_cache Read and write identity transients.
- * @return array
+ * @param string $url
+ * @param string $token
+ * @return array|\WP_Error
+ */
+function eventbridge_imds_get($url, &$token)
+{
+    $args = array(
+        'timeout' => 2,
+        'headers' => array('X-aws-ec2-metadata-token' => $token),
+    );
+    $response = wp_remote_get($url, $args);
+    $code = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+    if ($code !== 401) {
+        return $response;
+    }
+
+    delete_transient('eventbridge_imds_token');
+    $fresh = eventbridge_get_imds_token(false);
+    if (!is_string($fresh) || $fresh === '' || $fresh === $token) {
+        return $response;
+    }
+
+    $token = $fresh;
+    $args['headers']['X-aws-ec2-metadata-token'] = $token;
+    return wp_remote_get($url, $args);
+}
+
+/**
+ * @param bool $use_cache Whether to use transient caching.
+ * @return array Instance identity document, or an empty array on failure.
  */
 function eventbridge_get_instance_identity_imdsv2($use_cache = true)
 {
+    $cache_key = 'eventbridge_imds_identity';
+    $failed_cache_key = 'eventbridge_imds_identity_failed';
+
     if ($use_cache) {
-        $cached = get_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY);
+        $cached = get_transient($cache_key);
         if ($cached !== false) {
-            return is_array($cached) ? $cached : array();
+            return $cached;
         }
 
-        if (get_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED) !== false) {
+        if (get_transient($failed_cache_key) !== false) {
             return array();
         }
     }
@@ -143,180 +106,147 @@ function eventbridge_get_instance_identity_imdsv2($use_cache = true)
     $token = eventbridge_get_imds_token($use_cache);
     if ($token === null) {
         if ($use_cache) {
-            set_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+            set_transient($failed_cache_key, true, 300);
         }
         return array();
     }
 
-    $response = wp_remote_get(EVENTBRIDGE_IMDS_BASE_URL . '/latest/dynamic/instance-identity/document', array(
-        'headers' => array('X-aws-ec2-metadata-token' => $token),
-        'timeout' => EVENTBRIDGE_IMDS_TIMEOUT,
-    ));
+    $response = eventbridge_imds_get('http://169.254.169.254/latest/dynamic/instance-identity/document', $token);
 
-    if (is_wp_error($response)) {
-        error_log(sprintf('[EventBridge] Instance identity retrieval failed: %s', $response->get_error_message()));
+    if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
         if ($use_cache) {
-            set_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+            set_transient($failed_cache_key, true, 300);
         }
         return array();
     }
 
-    $status = (int) wp_remote_retrieve_response_code($response);
-    if ($status !== 200) {
-        error_log(sprintf('[EventBridge] Instance identity returned HTTP %d', $status));
-        if ($use_cache) {
-            set_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
-        }
-        return array();
-    }
+    $body = wp_remote_retrieve_body($response);
+    $data = json_decode($body, true);
 
-    $data = json_decode(wp_remote_retrieve_body($response), true);
     if (!is_array($data) || json_last_error() !== JSON_ERROR_NONE) {
-        error_log('[EventBridge] Instance identity document has invalid JSON');
         if ($use_cache) {
-            set_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+            set_transient($failed_cache_key, true, 300);
         }
         return array();
     }
 
     if ($use_cache) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_IDENTITY, $data, EVENTBRIDGE_IMDS_IDENTITY_CACHE);
+        set_transient($cache_key, $data, 3600);
     }
 
     return $data;
 }
 
 /**
- * AWS credentials in runtime order: environment, wp-config constants, instance role.
+ * IAM role name as accepted by the security-credentials path.
  *
- * @return array|null Keys access_key_id, secret_access_key, optional session_token, source.
+ * @param mixed $role_name
+ * @return bool
  */
-function eventbridge_resolve_credentials()
+function eventbridge_is_valid_iam_role_name($role_name)
 {
-    $env_access_key = eventbridge_env_var('AWS_ACCESS_KEY_ID');
-    $env_secret_key = eventbridge_env_var('AWS_SECRET_ACCESS_KEY');
-    if ($env_access_key !== false && $env_secret_key !== false) {
-        $credentials = array(
-            'access_key_id' => $env_access_key,
-            'secret_access_key' => $env_secret_key,
-            'source' => 'environment',
-        );
-        $session = eventbridge_env_var('AWS_SESSION_TOKEN');
-        if ($session !== false) {
-            $credentials['session_token'] = $session;
-        }
-        return $credentials;
+    if (!is_string($role_name) || $role_name === '') {
+        return false;
     }
 
-    if (defined('AWS_EVENTBRIDGE_ACCESS_KEY_ID') && defined('AWS_EVENTBRIDGE_SECRET_ACCESS_KEY')) {
-        $access_key = constant('AWS_EVENTBRIDGE_ACCESS_KEY_ID');
-        $secret_key = constant('AWS_EVENTBRIDGE_SECRET_ACCESS_KEY');
-        if (is_string($access_key) && $access_key !== '' && is_string($secret_key) && $secret_key !== '') {
-            $credentials = array(
-                'access_key_id' => $access_key,
-                'secret_access_key' => $secret_key,
-                'source' => 'constants',
-            );
-            if (defined('AWS_EVENTBRIDGE_SESSION_TOKEN')) {
-                $session = constant('AWS_EVENTBRIDGE_SESSION_TOKEN');
-                if (is_string($session) && $session !== '') {
-                    $credentials['session_token'] = $session;
-                }
-            }
-            return $credentials;
-        }
-    }
-
-    if (!eventbridge_should_try_imds()) {
-        return null;
-    }
-
-    $instance = eventbridge_get_instance_credentials();
-    if ($instance === null) {
-        return null;
-    }
-
-    return array(
-        'access_key_id' => $instance['AccessKeyId'],
-        'secret_access_key' => $instance['SecretAccessKey'],
-        'session_token' => $instance['Token'],
-        'source' => 'instance_role',
-    );
+    return preg_match('/^[A-Za-z0-9+=,.@_-]{1,64}$/', $role_name) === 1;
 }
 
 /**
- * Temporary credentials from the instance role.
+ * EC2 instance-role credentials.
  *
- * Credential failures use EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, not the
- * identity failure transient.
+ * The returned array uses the IMDS document keys AccessKeyId, SecretAccessKey,
+ * Token, and Expiration. A null return means this lookup did not produce keys.
+ * The eventbridge_should_try_imds filter skips the lookup, including a warm cache.
  *
- * @return array|null AccessKeyId, SecretAccessKey, Token, Expiration.
+ * @param bool $use_cache
+ * @return array|null
  */
-function eventbridge_get_instance_credentials()
+function eventbridge_get_instance_role_credentials($use_cache = true)
 {
     if (!eventbridge_should_try_imds()) {
         return null;
     }
 
-    $cached = get_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS);
-    if ($cached !== false && is_array($cached)) {
-        if (isset($cached['Expiration'])) {
-            $expiration = strtotime((string) $cached['Expiration']);
-            if ($expiration !== false && ($expiration - time()) > 300) {
+    $cache_key = 'eventbridge_imds_credentials';
+    $failed_cache_key = 'eventbridge_imds_credentials_failed';
+
+    if ($use_cache) {
+        $cached = get_transient($cache_key);
+        if (is_array($cached)) {
+            if (isset($cached['Expiration'])) {
+                $expiration = strtotime((string) $cached['Expiration']);
+                if ($expiration !== false && ($expiration - time()) > 300) {
+                    return $cached;
+                }
+                delete_transient($cache_key);
+            } else {
                 return $cached;
             }
-            delete_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS);
-        } else {
-            return $cached;
+        }
+
+        if (get_transient($failed_cache_key) !== false) {
+            return null;
         }
     }
 
-    if (get_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED) !== false) {
-        return null;
-    }
-
-    $token = eventbridge_get_imds_token(true);
+    $token = eventbridge_get_imds_token($use_cache);
     if ($token === null) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
         return null;
     }
 
-    $role_url = EVENTBRIDGE_IMDS_BASE_URL . '/latest/meta-data/iam/security-credentials/';
-    $role_response = wp_remote_get($role_url, array(
-        'headers' => array('X-aws-ec2-metadata-token' => $token),
-        'timeout' => EVENTBRIDGE_IMDS_TIMEOUT,
-    ));
+    $role_response = eventbridge_imds_get('http://169.254.169.254/latest/meta-data/iam/security-credentials/', $token);
 
-    if (is_wp_error($role_response) || (int) wp_remote_retrieve_response_code($role_response) !== 200) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+    if (is_wp_error($role_response) || wp_remote_retrieve_response_code($role_response) !== 200) {
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
         return null;
     }
 
     $role_body = wp_remote_retrieve_body($role_response);
     if (!is_string($role_body)) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
         return null;
     }
 
     $role_name = rtrim($role_body, "\r\n");
-    if (!eventbridge_is_valid_imds_iam_role_name($role_name)) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+    if (preg_match('/[\r\n]/', $role_name) || !eventbridge_is_valid_iam_role_name($role_name)) {
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
         return null;
     }
 
-    $creds_response = wp_remote_get($role_url . $role_name, array(
-        'headers' => array('X-aws-ec2-metadata-token' => $token),
-        'timeout' => EVENTBRIDGE_IMDS_TIMEOUT,
-    ));
+    $creds_response = eventbridge_imds_get('http://169.254.169.254/latest/meta-data/iam/security-credentials/' . $role_name, $token);
 
-    if (is_wp_error($creds_response) || (int) wp_remote_retrieve_response_code($creds_response) !== 200) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+    if (is_wp_error($creds_response) || wp_remote_retrieve_response_code($creds_response) !== 200) {
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
         return null;
     }
 
     $creds = json_decode(wp_remote_retrieve_body($creds_response), true);
-    if (!is_array($creds) || empty($creds['AccessKeyId']) || empty($creds['SecretAccessKey']) || !isset($creds['Token'])) {
-        set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS_FAILED, true, EVENTBRIDGE_IMDS_FAILURE_CACHE);
+    if (json_last_error() !== JSON_ERROR_NONE || !is_array($creds)
+        || empty($creds['AccessKeyId']) || empty($creds['SecretAccessKey']) || !isset($creds['Token'])) {
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
+        return null;
+    }
+
+    $expiration = isset($creds['Expiration']) ? strtotime((string) $creds['Expiration']) : false;
+    $remaining = ($expiration === false) ? -1 : $expiration - time();
+    if ($remaining <= 0) {
+        if ($use_cache) {
+            set_transient($failed_cache_key, true, 300);
+        }
         return null;
     }
 
@@ -324,31 +254,20 @@ function eventbridge_get_instance_credentials()
         'AccessKeyId' => $creds['AccessKeyId'],
         'SecretAccessKey' => $creds['SecretAccessKey'],
         'Token' => $creds['Token'],
-        'Expiration' => isset($creds['Expiration']) ? $creds['Expiration'] : null,
+        'Expiration' => $creds['Expiration'],
     );
 
-    $cache_duration = EVENTBRIDGE_IMDS_IDENTITY_CACHE;
-    if (!empty($creds['Expiration'])) {
-        $expiration = strtotime((string) $creds['Expiration']);
-        if ($expiration !== false) {
-            $time_until_expiry = $expiration - time() - 300;
-            if ($time_until_expiry > 0) {
-                $cache_duration = min($cache_duration, $time_until_expiry);
-            }
-        }
+    if ($use_cache && $remaining > 300) {
+        set_transient($cache_key, $credentials, (int) min(3600, $remaining - 300));
     }
 
-    set_transient(EVENTBRIDGE_TRANSIENT_IMDS_CREDENTIALS, $credentials, $cache_duration);
     return $credentials;
 }
 
 /**
- * IAM role name safe to append to the IMDS credential URL.
- *
- * @param string $role_name Role name after trimming one trailing newline.
  * @return bool
  */
-function eventbridge_is_valid_imds_iam_role_name($role_name)
+function eventbridge_check_instance_role_credentials()
 {
-    return preg_match('/^[A-Za-z0-9+=,.@_-]{1,64}$/', $role_name) === 1;
+    return eventbridge_get_instance_role_credentials(false) !== null;
 }

@@ -61,7 +61,7 @@ class ImdsContextTest extends TestCase
 
         // Hide AWS_* credentials from the host environment so the instance role is the only source
         $this->saved_env = array();
-        foreach (array('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN') as $name) {
+        foreach (array('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI') as $name) {
             $this->saved_env[$name] = array(
                 'getenv' => getenv($name),
                 'env' => $_ENV[$name] ?? null,
@@ -123,10 +123,8 @@ class ImdsContextTest extends TestCase
         // Neither admin nor wp-cron: the REST API / WP-CLI / frontend case
         Functions\when('is_admin')->justReturn(false);
 
-        // Load the plugin file to get EventBridgePostEvents class (after mocks are set up)
-        if (!class_exists('EventBridgePostEvents')) {
-            require_once dirname(__DIR__) . '/support/load-src.php';
-        }
+        // class_exists() autoloads the class file alone and would skip session.php.
+        require_once dirname(__DIR__) . '/support/load-src.php';
 
         // Loading the plugin runs its constructor, which may cache an IMDS failure; start each test clean
         $this->transients = array();
@@ -153,20 +151,6 @@ class ImdsContextTest extends TestCase
 
         Monkey\tearDown();
         parent::tearDown();
-    }
-
-    /**
-     * Call a private method on an EventBridgePostEvents instance created without its constructor
-     *
-     * @param string $method Method name
-     * @return mixed
-     */
-    private function call_private($method)
-    {
-        $reflection = new \ReflectionClass('EventBridgePostEvents');
-        $instance = $reflection->newInstanceWithoutConstructor();
-        $target = $reflection->getMethod($method);
-        return $target->invoke($instance);
     }
 
     /**
@@ -215,7 +199,7 @@ class ImdsContextTest extends TestCase
         ];
         $this->transients[\EventBridgePostEvents::TRANSIENT_IMDS_CREDENTIALS] = $cached;
 
-        $this->assertSame($cached, eventbridge_get_instance_credentials());
+        $this->assertSame($cached, eventbridge_get_instance_role_credentials());
     }
 
     /**
@@ -225,7 +209,7 @@ class ImdsContextTest extends TestCase
     {
         $this->mock_imds_credentials_endpoint();
 
-        $credentials = eventbridge_get_instance_credentials();
+        $credentials = eventbridge_get_instance_role_credentials();
 
         $this->assertIsArray($credentials);
         $this->assertSame('ASIAINSTANCEROLE', $credentials['AccessKeyId']);
@@ -249,7 +233,7 @@ class ImdsContextTest extends TestCase
     {
         $this->mock_imds_credentials_endpoint();
 
-        $credentials = $this->call_private('get_aws_credentials');
+        $credentials = eventbridge_resolve_credentials();
 
         $this->assertIsArray($credentials);
         $this->assertSame('instance_role', $credentials['source']);
@@ -271,7 +255,7 @@ class ImdsContextTest extends TestCase
         ];
         Functions\expect('wp_remote_get')->never();
 
-        $this->assertNull(eventbridge_get_instance_credentials());
+        $this->assertNull(eventbridge_get_instance_role_credentials());
     }
 
     /**
@@ -283,13 +267,14 @@ class ImdsContextTest extends TestCase
             'region' => 'ap-northeast-1',
         ];
 
-        $region = $this->call_private('get_aws_region');
+        $region = eventbridge_resolve_region('');
 
         $this->assertSame('ap-northeast-1', $region['region']);
         $this->assertSame('metadata', $region['source']);
+        $this->assertTrue($region['send']);
         $this->assertSame(
-            $region,
-            $this->transients[\EventBridgePostEvents::TRANSIENT_CACHED_REGION]
+            'ap-northeast-1',
+            $this->transients[\EventBridgePostEvents::TRANSIENT_CACHED_REGION]['region']
         );
     }
 
@@ -303,9 +288,10 @@ class ImdsContextTest extends TestCase
             'region' => 'ap-northeast-1',
         ];
 
-        $region = $this->call_private('get_aws_region');
+        $region = eventbridge_resolve_region('');
 
         $this->assertSame('us-east-1', $region['region']);
         $this->assertSame('fallback', $region['source']);
+        $this->assertFalse($region['send']);
     }
 }
