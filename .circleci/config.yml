@@ -32,7 +32,7 @@ jobs:
 
   commitlint:
     docker:
-      - image: cimg/node:24.22
+      - image: cimg/node:24.22.3
     resource_class: small
     steps:
       - checkout
