@@ -323,6 +323,7 @@ class SendEventRetryTest extends TestCase
             'HTTP 500' => [self::httpResponse(500, json_encode(['__type' => 'InternalException', 'message' => 'Internal error']))],
             'HTTP 503' => [self::httpResponse(503, 'Service Unavailable')],
             'HTTP 429' => [self::httpResponse(429, json_encode(['__type' => 'ThrottlingException', 'message' => 'Rate exceeded']))],
+            'HTTP 400 ThrottlingException' => [self::httpResponse(400, json_encode(['__type' => 'ThrottlingException', 'message' => 'Rate exceeded']))],
             'WP_Error (network error)' => [new \WP_Error('http_request_failed', 'Connection timed out')],
         ];
     }
@@ -454,5 +455,41 @@ class SendEventRetryTest extends TestCase
             $property->setValue($plugin, $value);
         }
         return $plugin;
+    }
+
+    public function test_signature_matches_the_canonical_request(): void
+    {
+        $captured = null;
+        Functions\when('wp_remote_request')->alias(function ($url, $args) use (&$captured) {
+            $captured = $args;
+            $this->requestCount++;
+            return self::success();
+        });
+
+        $secret = 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY';
+        $token = 'session-token';
+        $client = new \EventBridgePutEvents('AKIATEST', $secret, 'us-east-1', $token, 'default');
+        $result = $client->sendEvent('wordpress', 'post.published', ['data' => ['id' => '123']]);
+
+        $this->assertTrue($result['success']);
+        $headers = $captured['headers'];
+        $body = $captured['body'];
+        $amzDate = $headers['X-Amz-Date'];
+        $dateStamp = substr($amzDate, 0, 8);
+        $host = 'events.us-east-1.amazonaws.com';
+        $canonicalHeaders = "content-type:application/x-amz-json-1.1\nhost:{$host}\nx-amz-date:{$amzDate}\nx-amz-security-token:{$token}\nx-amz-target:AWSEvents.PutEvents\n";
+        $signedHeaders = 'content-type;host;x-amz-date;x-amz-security-token;x-amz-target';
+        $canonical = implode("\n", ['POST', '/', '', $canonicalHeaders, $signedHeaders, hash('sha256', $body)]);
+        $stringToSign = implode("\n", [
+            'AWS4-HMAC-SHA256',
+            $amzDate,
+            "{$dateStamp}/us-east-1/events/aws4_request",
+            hash('sha256', $canonical),
+        ]);
+        $signingKey = hash_hmac('sha256', 'aws4_request', hash_hmac('sha256', 'events', hash_hmac('sha256', 'us-east-1', hash_hmac('sha256', $dateStamp, 'AWS4' . $secret, true), true), true), true);
+        $signature = hash_hmac('sha256', $stringToSign, $signingKey);
+
+        $this->assertSame($token, $headers['X-Amz-Security-Token']);
+        $this->assertStringContainsString('Signature=' . $signature, $headers['Authorization']);
     }
 }

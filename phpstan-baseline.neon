@@ -99,7 +99,7 @@ parameters:
 		-
 			message: '#^Function apply_filters not found\.$#'
 			identifier: function.notFound
-			count: 2
+			count: 3
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -153,7 +153,7 @@ parameters:
 		-
 			message: '#^Function esc_html__ not found\.$#'
 			identifier: function.notFound
-			count: 14
+			count: 16
 			path: src/EventBridgePostEvents.php
 
 		-
@@ -230,6 +230,12 @@ parameters:
 
 		-
 			message: '#^Function is_admin not found\.$#'
+			identifier: function.notFound
+			count: 1
+			path: src/EventBridgePostEvents.php
+
+		-
+			message: '#^Function is_wp_error not found\.$#'
 			identifier: function.notFound
 			count: 1
 			path: src/EventBridgePostEvents.php
@@ -375,6 +381,12 @@ parameters:
 		-
 			message: '#^Instanceof between WP_Post and WP_Post will always evaluate to true\.$#'
 			identifier: instanceof.alwaysTrue
+			count: 1
+			path: src/EventBridgePostEvents.php
+
+		-
+			message: '#^Parameter \$post of method EventBridgePostEvents\:\:rest_api_url_for_post\(\) has invalid type WP_Post\.$#'
+			identifier: class.notFound
 			count: 1
 			path: src/EventBridgePostEvents.php
 
@@ -571,7 +583,7 @@ parameters:
 			path: uninstall.php
 
 		-
-			message: '#^Function wp_unschedule_event not found\.$#'
+			message: '#^Function wp_unschedule_hook not found\.$#'
 			identifier: function.notFound
 			count: 1
 			path: uninstall.php

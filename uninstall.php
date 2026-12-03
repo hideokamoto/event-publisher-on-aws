@@ -103,19 +103,7 @@ function eventbridge_post_events_uninstall_remove_post_meta()
  */
 function eventbridge_post_events_uninstall_clear_scheduled_events()
 {
-    // Get all scheduled cron events
-    $cron_array = get_option('cron');
-
-    if (is_array($cron_array)) {
-        foreach ($cron_array as $timestamp => $cron) {
-            // Clear eventbridge_async_send_event hooks
-            if (isset($cron['eventbridge_async_send_event'])) {
-                foreach ($cron['eventbridge_async_send_event'] as $key => $event) {
-                    wp_unschedule_event($timestamp, 'eventbridge_async_send_event', $event['args']);
-                }
-            }
-        }
-    }
+    wp_unschedule_hook('eventbridge_async_send_event');
 }
 
 /**

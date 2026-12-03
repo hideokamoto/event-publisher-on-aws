@@ -370,4 +370,50 @@ class PostStatusTransitionTest extends WP_UnitTestCase
         $correlation_id_after = get_post_meta($post_id, '_event_correlation_id', true);
         $this->assertEquals($correlation_id, $correlation_id_after, 'Correlation ID should persist across updates');
     }
+
+    public function test_future_post_sends_post_scheduled()
+    {
+        $this->factory()->post->create([
+            'post_title' => 'Scheduled Post',
+            'post_status' => 'future',
+            'post_date' => gmdate('Y-m-d H:i:s', time() + DAY_IN_SECONDS),
+        ]);
+
+        $this->assertSame(['post.scheduled'], $this->scheduled_detail_types());
+    }
+
+    public function test_event_filter_returning_null_skips_the_event()
+    {
+        add_filter('eventbridge_event', '__return_null');
+        $this->factory()->post->create([
+            'post_title' => 'Skipped Post',
+            'post_status' => 'publish',
+        ]);
+        remove_filter('eventbridge_event', '__return_null');
+
+        $this->assertSame([], $this->scheduled_detail_types());
+    }
+
+    public function test_api_url_uses_the_post_type_rest_namespace()
+    {
+        register_post_type('book', [
+            'public' => true,
+            'show_in_rest' => true,
+            'rest_base' => 'books',
+            'rest_namespace' => 'books/v1',
+        ]);
+        add_filter('eventbridge_enabled_post_types', static function ($types) {
+            $types[] = 'book';
+            return $types;
+        });
+
+        $post_id = $this->factory()->post->create([
+            'post_type' => 'book',
+            'post_title' => 'A Book',
+            'post_status' => 'publish',
+        ]);
+
+        $this->assertNotEmpty($this->scheduled_events);
+        $this->assertStringContainsString('/books/v1/books/' . $post_id, $this->scheduled_events[0][2]['data']['api_url']);
+    }
 }

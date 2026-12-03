@@ -644,6 +644,8 @@ class EventBridgePostEvents
     public function render_section_description()
     {
         echo '<p>' . esc_html__('Choose how events are sent to EventBridge.', 'eventbridge-post-events') . '</p>';
+        echo '<p>' . esc_html__('Detail types are post.published, post.updated, post.scheduled, post.unpublished, post.deleted, and connection.test.', 'eventbridge-post-events') . '</p>';
+        echo '<p>' . esc_html__('Publishing events send id, title, excerpt, status, previous_status, updated_at, permalink, api_url, and post_type in data. Delete events send id and post_type. The post content is not included.', 'eventbridge-post-events') . '</p>';
     }
 
     /**
@@ -665,7 +667,7 @@ class EventBridgePostEvents
                 <input type="radio" name="<?php echo esc_attr(self::OPTION_SETTINGS); ?>[send_mode]" value="async" <?php checked($current, 'async'); ?>>
                 <?php esc_html_e('Asynchronous (recommended)', 'eventbridge-post-events'); ?>
             </label>
-            <p class="description"><?php esc_html_e('Send in the background with wp-cron. The editor is not blocked.', 'eventbridge-post-events'); ?></p>
+            <p class="description"><?php esc_html_e('Send in the background with wp-cron. The editor is not blocked. Events wait until wp-cron runs. When DISABLE_WP_CRON is set, call wp-cron.php from a server cron job.', 'eventbridge-post-events'); ?></p>
         </fieldset>
         <?php
     }
@@ -1510,10 +1512,7 @@ class EventBridgePostEvents
         $post_title = !empty($post->post_title) ? $post->post_title : '';
         $post_excerpt = !empty($post->post_excerpt) ? $post->post_excerpt : '';
 
-        // Get REST API URL using rest_base from post type object
-        $post_type_obj = get_post_type_object($post_type);
-        $rest_base = (!empty($post_type_obj) && !empty($post_type_obj->rest_base)) ? $post_type_obj->rest_base : $post_type;
-        $api_url = get_rest_url(null, 'wp/v2/' . $rest_base . '/' . $post->ID);
+        $api_url = $this->rest_api_url_for_post($post, $post_type);
 
         $event_data = array(
             'id' => (string)$post->ID,
@@ -1592,7 +1591,33 @@ class EventBridgePostEvents
     private function is_post_type_enabled($post_type)
     {
         $enabled_post_types = $this->get_setting('enabled_post_types');
+        if (!is_array($enabled_post_types)) {
+            $enabled_post_types = array('post');
+        }
+        $enabled_post_types = apply_filters('eventbridge_enabled_post_types', $enabled_post_types, $post_type);
+        if (!is_array($enabled_post_types)) {
+            return false;
+        }
         return in_array($post_type, $enabled_post_types, true);
+    }
+
+    /**
+     * REST API URL for a post, using the post type's rest_namespace and rest_base.
+     * Empty when the post type is not in the REST API.
+     *
+     * @param WP_Post $post
+     * @param string  $post_type
+     * @return string
+     */
+    private function rest_api_url_for_post($post, $post_type)
+    {
+        $post_type_obj = get_post_type_object($post_type);
+        if (empty($post_type_obj) || empty($post_type_obj->show_in_rest)) {
+            return '';
+        }
+        $rest_base = !empty($post_type_obj->rest_base) ? $post_type_obj->rest_base : $post_type;
+        $namespace = !empty($post_type_obj->rest_namespace) ? $post_type_obj->rest_namespace : 'wp/v2';
+        return get_rest_url(null, $namespace . '/' . $rest_base . '/' . $post->ID);
     }
 
     /**
@@ -1628,7 +1653,7 @@ class EventBridgePostEvents
         }
 
         $scheduled_post_id = isset($context['post_id']) ? (string) $context['post_id'] : '';
-        wp_schedule_single_event(time(), 'eventbridge_async_send_event', array(
+        $scheduled = wp_schedule_single_event(time(), 'eventbridge_async_send_event', array(
             $event['source'],
             $event['detail_type'],
             $event['detail'],
@@ -1636,6 +1661,13 @@ class EventBridgePostEvents
             $this->region,
             $scheduled_post_id,
         ));
+        if ($scheduled === false || is_wp_error($scheduled)) {
+            $this->log_error('Failed to schedule async EventBridge event', array(
+                'event_name' => $event['detail_type'],
+                'post_id' => $scheduled_post_id,
+            ));
+            return null;
+        }
         if (function_exists('spawn_cron') && eventbridge_should_spawn_cron()) {
             spawn_cron();
         }

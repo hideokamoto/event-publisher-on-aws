@@ -29,11 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The connection test reports the bus, region, source, and EventId. Asynchronous sends call `spawn_cron()`.
 - Bus ARN validation accepts the `aws-us-gov` and `aws-cn` partitions.
 - Uninstall deletes IMDS and container credential transients, the debug log directory, and, on multisite, each site's plugin data.
+- `eventbridge_enabled_post_types` filter. Receives the saved post type list and the post type being checked. A non-public type can be allowed here. The settings screen still only saves public types.
 
 ### Changed
 
 - The settings screen labels are English source strings.
 - `event_format` is no longer stored. Payloads stay in the envelope shape.
+- Async scheduling logs an error when `wp_schedule_single_event` does not accept the event. The setting text says delivery waits for wp-cron.
+- `api_url` uses the post type's `rest_namespace` and `rest_base`. It is empty when the type is not in the REST API.
+- HTTP 400 responses whose `__type` contains `ThrottlingException` are retried. Other HTTP 400 responses are still sent once.
+- Uninstall uses `wp_unschedule_hook` for events still waiting on cron.
+- The envelope example below matches the fields the plugin sends. `data` does not include `content`.
 
 ### Fixed
 
@@ -96,8 +102,13 @@ If your downstream systems are consuming events from this plugin, you **must** u
   "data": {
     "id": "123",
     "title": "Post Title",
-    "content": "Post content",
-    "status": "publish"
+    "excerpt": "",
+    "status": "publish",
+    "previous_status": "draft",
+    "updated_at": 1769155200,
+    "permalink": "https://example.com/?p=123",
+    "api_url": "https://example.com/wp-json/wp/v2/posts/123",
+    "post_type": "post"
   }
 }
 ```

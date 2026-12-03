@@ -191,6 +191,7 @@ class EventBridgePutEvents
         $lastResponseCode = null;
         $attemptsMade = 0; // Requests actually sent, reported in the failure log
         $isPartialFailureRetryable = true; // Set for each partial failure
+        $lastWasThrottle = false;
         $timestamp = date('Y-m-d H:i:s');
 
         // Check if verbose logging is enabled (DRY principle)
@@ -275,6 +276,11 @@ class EventBridgePutEvents
 
                     // Determine if error is retryable (simplified logic)
                     $isRetryable = ($statusCode >= 500 && $statusCode < 600) || $statusCode === 429;
+                    $lastWasThrottle = false;
+                    if ($statusCode === 400 && $this->isThrottlingExceptionBody($responseBody)) {
+                        $isRetryable = true;
+                        $lastWasThrottle = true;
+                    }
 
                     // Retry if error is retryable and we haven't exceeded max retries
                     if ($isRetryable && $attempt < $maxRetries) {
@@ -424,7 +430,7 @@ class EventBridgePutEvents
         // Determine if the last error was transient based on response code
         $isLastErrorTransient = false;
         if (is_int($lastResponseCode)) {
-            $isLastErrorTransient = ($lastResponseCode >= 500 && $lastResponseCode < 600) || $lastResponseCode === 429;
+            $isLastErrorTransient = ($lastResponseCode >= 500 && $lastResponseCode < 600) || $lastResponseCode === 429 || ($lastResponseCode === 400 && $lastWasThrottle);
         } elseif ($lastResponseCode === 'WP_Error') {
             // WP_Error is considered transient
             $isLastErrorTransient = true;
@@ -547,6 +553,21 @@ class EventBridgePutEvents
             return null;
         }
         return (string) $id;
+    }
+
+    /**
+     * Whether an HTTP 400 body is an EventBridge ThrottlingException.
+     *
+     * @param string $responseBody
+     * @return bool
+     */
+    private function isThrottlingExceptionBody($responseBody)
+    {
+        $data = json_decode((string) $responseBody, true);
+        if (!is_array($data) || !isset($data['__type']) || !is_string($data['__type'])) {
+            return false;
+        }
+        return strpos($data['__type'], 'ThrottlingException') !== false;
     }
 
     private function getSignatureKey($dateStamp)
