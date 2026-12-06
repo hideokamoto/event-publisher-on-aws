@@ -1,7 +1,7 @@
 version: 2.1
 
 orbs:
-  php: circleci/php@2.0.0
+  php: circleci/php@3.0.0
 
 jobs:
   verify-no-production-dependencies:
