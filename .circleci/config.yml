@@ -84,7 +84,7 @@ jobs:
 
   semgrep-scan:
     docker:
-      - image: semgrep/semgrep:1.159.0@sha256:d7d67e1e0c0ed26278ab35f0be082f0afdfd7a880f4927aee86f8127fdbce617
+      - image: semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
     resource_class: small
     steps:
       - checkout
