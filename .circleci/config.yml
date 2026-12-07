@@ -1,6 +1,15 @@
 version: 2.1
 
+orbs:
+  php: circleci/php@3.0.0
+
 jobs:
+  # GitHub の main 保護は、バージョン名の入ったジョブではなくこのジョブ 1 本を必須チェックにする。
+  # 対応する PHP / WordPress を変えても保護の設定は変わらない。no-op はクレジットを使わない。
+  # https://circleci.com/docs/guides/orchestrate/no-op-job-recipes/
+  all-tests-passed:
+    type: no-op
+
   static-analysis:
     docker:
       - image: cimg/php:8.6
@@ -118,23 +127,186 @@ jobs:
           path: /tmp/semgrep/results.json
           destination: semgrep/results.json
 
+  phpunit:
+    machine:
+      image: ubuntu-2404:current
+    resource_class: medium.gen2
+    # wp-env mounts the plugin under the checkout directory's basename; the npm
+    # test scripts expect wp-content/plugins/event-publisher-on-aws.
+    working_directory: ~/event-publisher-on-aws
+    parameters:
+      php_version:
+        type: string
+      wp_version:
+        type: string
+    environment:
+      WP_ENV_START_TIMEOUT: "120000"
+    steps:
+      - checkout
+      - run:
+          name: Install Node.js 22 (nvm)
+          command: |
+            set -euo pipefail
+            export NVM_DIR="$HOME/.nvm"
+            if [ ! -s "$NVM_DIR/nvm.sh" ]; then
+              curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+            fi
+            \. "$NVM_DIR/nvm.sh"
+            nvm install 22
+            nvm alias default 22
+            nvm use 22
+            echo 'export NVM_DIR="$HOME/.nvm"' >> "$BASH_ENV"
+            echo '[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"' >> "$BASH_ENV"
+            echo 'nvm use 22 >/dev/null' >> "$BASH_ENV"
+            node -v
+            npm -v
+      - restore_cache:
+          keys:
+            - v1-npm-deps-{{ checksum "package-lock.json" }}
+            - v1-npm-deps-
+      - run:
+          name: Install Node dependencies
+          command: npm ci
+      - save_cache:
+          key: v1-npm-deps-{{ checksum "package-lock.json" }}
+          paths:
+            - node_modules
+      - php/install_php:
+          version: <<parameters.php_version>>
+          # The orb splits on ',' only (IFS=','), so no spaces between entries.
+          extensions: php<<parameters.php_version>>-mysql,php<<parameters.php_version>>-mbstring,php<<parameters.php_version>>-xml,php<<parameters.php_version>>-curl,php<<parameters.php_version>>-zip
+      - run:
+          name: Prefer matrix PHP as default php binary
+          command: |
+            set -euo pipefail
+            PHP_BIN="/usr/bin/php<<parameters.php_version>>"
+            sudo update-alternatives --install /usr/bin/php php "$PHP_BIN" 100
+            sudo update-alternatives --set php "$PHP_BIN"
+            php -v
+            php -r "if (strpos(PHP_VERSION, '<<parameters.php_version>>') !== 0) { fwrite(STDERR, 'Unexpected PHP version: '.PHP_VERSION.PHP_EOL); exit(1);} "
+      - php/install_composer
+      - run:
+          name: Configure wp-env override (WordPress / PHP / CI credentials)
+          command: |
+            set -euo pipefail
+            WP_VERSION="<<parameters.wp_version>>"
+            if [ "$WP_VERSION" = "latest" ]; then
+              WP_CORE_VALUE="null"
+            else
+              WP_CORE_VALUE="\"WordPress/WordPress#${WP_VERSION}\""
+            fi
+            cat > .wp-env.override.json \<< EOF
+            {
+              "core": ${WP_CORE_VALUE},
+              "phpVersion": "<<parameters.php_version>>",
+              "plugins": ["."],
+              "config": {
+                "AWS_EVENTBRIDGE_ACCESS_KEY_ID": "ci-dummy-access-key",
+                "AWS_EVENTBRIDGE_SECRET_ACCESS_KEY": "ci-dummy-secret-key",
+                "EVENT_BRIDGE_REGION": "us-east-1"
+              }
+            }
+            EOF
+            cat .wp-env.override.json
+      - run:
+          name: Start wp-env
+          command: npm run wp-env start
+      - run:
+          name: Install Composer dependencies inside wp-env
+          command: |
+            set -euo pipefail
+            npx wp-env run tests-cli --env-cwd=wp-content/plugins/event-publisher-on-aws \
+              composer install --no-interaction
+      # wp-env mounts this checkout into the container, so the composer install above
+      # always creates vendor/ here. Check that it stays out of git instead.
+      - run:
+          name: Verify vendor directory is not tracked by git
+          command: |
+            set -euo pipefail
+            if [ -n "$(git ls-files vendor)" ]; then
+              echo "ERROR: vendor/ is tracked by git. This directory must never be distributed with the plugin."
+              exit 1
+            fi
+            if ! git check-ignore -q vendor/; then
+              echo "ERROR: vendor/ is not ignored by .gitignore."
+              exit 1
+            fi
+            echo "✓ Verified: vendor/ is ignored and not tracked by git"
+      - run:
+          name: Run unit tests
+          command: npm run test:unit
+      - run:
+          name: Run integration tests
+          command: npm run test:integration
+      - run:
+          name: Stop wp-env
+          command: npm run wp-env stop
+          when: always
+
 workflows:
-  # Runs on every commit (PR branches included when CircleCI builds them).
-  # Periodic scans on main (registry rules evolve over time) are driven by a
-  # schedule trigger in Project Settings; config-based scheduled workflows are
-  # not supported for GitHub App pipelines and fail at checkout.
-  security:
+  # push と PR で動く。Renovate の自動マージは、この workflow の all-tests-passed を必須チェックとして待つ。
+  ci:
+    when:
+      not:
+        equal: [schedule, << pipeline.event.name >>]
     jobs:
       - agent-check
       - static-analysis
       - semgrep-scan
-
-  # main へのマージで semantic-release が Conventional Commits から版を決めてリリースする
-  # （hideokamoto/circleci-configurations の workflows/release/wordpress-plugin-github-release.yaml を
-  # 別のパイプライン定義として紐づける）。そのため PR のコミットメッセージをここで検証する。
-  commitlint:
-    jobs:
+      # main へのマージで semantic-release が Conventional Commits から版を決めてリリースする
+      # （release の pipeline、hideokamoto/circleci-configurations の
+      # workflows/release/wordpress-plugin-github-release.yaml）。そのため PR のコミットメッセージをここで検証する。
       - commitlint:
           filters:
             branches:
               ignore: main
+      # 対応範囲の両端（最小: Requires PHP 8.1 / Requires at least 6.5、最大: PHP 8.5 / WP latest）。
+      # すべてのブランチで動かす。ジョブ名は matrix と同じ形式（phpunit-php<PHP>-wp<WP>）にそろえる。
+      - phpunit:
+          name: phpunit-php8.1-wp6.5
+          php_version: "8.1"
+          wp_version: "6.5"
+      - phpunit:
+          name: phpunit-php8.5-wplatest
+          php_version: "8.5"
+          wp_version: "latest"
+      # 残りの 18 通りは main だけで動かす。PR ブランチでも 20 通りを毎回回すと、
+      # 1 パイプライン約 900 クレジットかかり、プロジェクトの compute の大半を占めていた
+      # （2026-10-22〜11-20 の Usage Export で、main 以外のブランチの phpunit が 18,667 クレジット）。
+      # 中間の組み合わせだけで壊れる変更は、main へのマージ後にこのジョブで見つける。
+      - phpunit:
+          name: phpunit-php<<matrix.php_version>>-wp<<matrix.wp_version>>
+          matrix:
+            parameters:
+              php_version: ["8.1", "8.2", "8.3", "8.4", "8.5"]
+              wp_version: ["6.5", "6.6", "6.7", "latest"]
+            exclude:
+              - php_version: "8.1"
+                wp_version: "6.5"
+              - php_version: "8.5"
+                wp_version: "latest"
+          filters:
+            branches:
+              only: main
+      # PR ブランチで動くジョブを全部並べる（main だけのジョブは入れない）。
+      - all-tests-passed:
+          requires:
+            - agent-check
+            - static-analysis
+            - semgrep-scan
+            - commitlint
+            - phpunit-php8.1-wp6.5
+            - phpunit-php8.5-wplatest
+          filters:
+            branches:
+              ignore: main
+
+  # 週 1 回の schedule trigger（Project Settings）で main を検査する。registry のルールは日々変わるため。
+  # config に書く scheduled workflow は GitHub App の pipeline では使えず、checkout で失敗する。
+  security:
+    when:
+      equal: [schedule, << pipeline.event.name >>]
+    jobs:
+      - agent-check
+      - static-analysis
+      - semgrep-scan
