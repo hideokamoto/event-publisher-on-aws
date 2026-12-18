@@ -41,7 +41,7 @@ jobs:
 
   commitlint:
     docker:
-      - image: cimg/node:26.15.0
+      - image: cimg/node:26.15.1
     resource_class: small
     steps:
       - checkout
