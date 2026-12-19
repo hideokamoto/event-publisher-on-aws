@@ -16,7 +16,7 @@
     "phpunit/phpunit": "^9.6",
     "yoast/phpunit-polyfills": "^4.0",
     "brain/monkey": "^2.6",
-    "squizlabs/php_codesniffer": "^3.13",
+    "squizlabs/php_codesniffer": "^4.0",
     "wp-coding-standards/wpcs": "^3.1",
     "phpcompatibility/phpcompatibility-wp": "^2.1",
     "dealerdirect/phpcodesniffer-composer-installer": "^1.1",
