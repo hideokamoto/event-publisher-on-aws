@@ -153,16 +153,19 @@ This plugin uses **ONLY dev dependencies** (`require-dev` in composer.json):
 
 - `vendor/` is in `.gitignore`
 - `vendor/` only exists inside the wp-env Docker container
-- CircleCI (`verify-no-production-dependencies` and the `phpunit` jobs in `.circleci/wp-test.yaml`) verifies `vendor/` is not present in the repository
+- CircleCI (`verify-no-production-dependencies` in `.circleci/wp-test.yaml` and the `phpunit` jobs in `.circleci/config.yml`) verifies `vendor/` is not tracked in the repository
 - The workflow will fail if production dependencies are found
 
 ## Continuous Integration
 
-Tests run automatically on CircleCI for pull requests and for merges to `main`:
-- Every branch: the two ends of the supported range, PHP 8.1 + WordPress 6.5 and PHP 8.5 + WordPress latest
-- `main` only: the full matrix of PHP 8.1, 8.2, 8.3, 8.4, 8.5 × WordPress 6.5, 6.6, 6.7, latest (20 combinations)
+PHPUnit runs automatically on CircleCI:
+- Pull requests: the two ends of the supported range, PHP 8.1 + WordPress 6.5 and PHP 8.5 + WordPress latest
+- Merges to `main`: PHP 8.5 + WordPress latest only
+- Weekly schedule, against `main`: the full matrix of PHP 8.1, 8.2, 8.3, 8.4, 8.5 × WordPress 6.5, 6.6, 6.7, latest (20 combinations)
 
-See `.circleci/wp-test.yaml` for the complete CI configuration. It is registered as its own pipeline in the CircleCI project; `.circleci/config.yml` runs commitlint and Semgrep.
+A break that only affects a combination in the middle of the matrix is found by the next weekly run, not at merge time.
+
+See `.circleci/config.yml` for the PHPUnit, static analysis, commitlint and Semgrep jobs. `.circleci/wp-test.yaml` is registered as its own pipeline in the CircleCI project and checks that there are no production dependencies.
 
 ## Writing Tests
 

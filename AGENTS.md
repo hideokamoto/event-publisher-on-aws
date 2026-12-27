@@ -44,7 +44,7 @@ composer lint          # php -l + PHPCS(security) + PHPStan（baseline 付き）
 semgrep scan --config p/default --config p/php --config semgrep/rules/agent-environment.yml .
 ```
 
-ブランチでは `.circleci/config.yml` の `semgrep-scan` と `commitlint`、`.circleci/wp-test.yaml` の PHPUnit が走る。
+ブランチでは `.circleci/config.yml` の `semgrep-scan`・`static-analysis`・`commitlint` と、対応範囲の両端 2 通りの PHPUnit が走る。main への push では PHP 8.5 × WordPress latest の 1 通りだけ、全 20 通りは週 1 回の schedule で走る。
 
 ## 検証（完了の定義）
 
