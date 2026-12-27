@@ -260,35 +260,24 @@ workflows:
           filters:
             branches:
               ignore: main
-      # 対応範囲の両端（最小: Requires PHP 8.1 / Requires at least 6.5、最大: PHP 8.5 / WP latest）。
-      # すべてのブランチで動かす。ジョブ名は matrix と同じ形式（phpunit-php<PHP>-wp<WP>）にそろえる。
+      # ブランチでは対応範囲の両端（最小: Requires PHP 8.1 / Requires at least 6.5、最大: PHP 8.5 / WP latest）、
+      # main では最大側の 1 通りだけを動かす。両端を含む全 20 通りは、週 1 回の compatibility workflow で動かす。
+      # main への push のたびに 20 通りを回すと、1 回で約 1,160 クレジットかかる
+      # （2026-12-01〜25 の Usage Export で、main の phpunit は 18 回で約 2.1 万クレジット）。
+      # 中間の組み合わせだけで壊れる変更に気付くのは、マージ直後ではなく次の週次実行になる。
+      # ジョブ名は compatibility の matrix と同じ形式（phpunit-php<PHP>-wp<WP>）にそろえる。
       - phpunit:
           name: phpunit-php8.1-wp6.5
           php_version: "8.1"
           wp_version: "6.5"
+          filters:
+            branches:
+              ignore: main
       - phpunit:
           name: phpunit-php8.5-wplatest
           php_version: "8.5"
           wp_version: "latest"
-      # 残りの 18 通りは main だけで動かす。PR ブランチでも 20 通りを毎回回すと、
-      # 1 パイプライン約 900 クレジットかかり、プロジェクトの compute の大半を占めていた
-      # （2026-10-22〜11-20 の Usage Export で、main 以外のブランチの phpunit が 18,667 クレジット）。
-      # 中間の組み合わせだけで壊れる変更は、main へのマージ後にこのジョブで見つける。
-      - phpunit:
-          name: phpunit-php<<matrix.php_version>>-wp<<matrix.wp_version>>
-          matrix:
-            parameters:
-              php_version: ["8.1", "8.2", "8.3", "8.4", "8.5"]
-              wp_version: ["6.5", "6.6", "6.7", "latest"]
-            exclude:
-              - php_version: "8.1"
-                wp_version: "6.5"
-              - php_version: "8.5"
-                wp_version: "latest"
-          filters:
-            branches:
-              only: main
-      # PR ブランチで動くジョブを全部並べる（main だけのジョブは入れない）。
+      # PR ブランチで動くジョブを全部並べる。
       - all-tests-passed:
           requires:
             - agent-check
@@ -310,3 +299,16 @@ workflows:
       - agent-check
       - static-analysis
       - semgrep-scan
+
+  # security と同じ週 1 回の schedule trigger で、対応する PHP × WordPress の全 20 通りを main に対して動かす。
+  # 対応バージョンを変えるときは、ci の両端 2 通りとこの matrix を一緒に変える。
+  compatibility:
+    when:
+      equal: [schedule, << pipeline.event.name >>]
+    jobs:
+      - phpunit:
+          name: phpunit-php<<matrix.php_version>>-wp<<matrix.wp_version>>
+          matrix:
+            parameters:
+              php_version: ["8.1", "8.2", "8.3", "8.4", "8.5"]
+              wp_version: ["6.5", "6.6", "6.7", "latest"]
